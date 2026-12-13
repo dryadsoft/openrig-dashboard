@@ -1,22 +1,23 @@
 #!/usr/bin/python3
-"""Herdr popup for the three local OpenRig teams."""
+"""Herdr popup for local OpenRig teams."""
 import curses as c
-import getpass, fcntl, json, os, pty, runpy, select, signal, subprocess, sys
+import fcntl, json, os, pty, getpass, select, signal, subprocess, sys
 import termios, time, tty, unicodedata, uuid
 from pathlib import Path
 
-HOME = Path.home()
-os.environ['PATH'] = f'{HOME}/.npm-global/bin:{HOME}/.local/bin:/usr/bin:/bin'
-RIG = str(HOME/'.npm-global/bin/rig')
-policy = runpy.run_path(str(HOME/'.local/bin/rig-idle'))
-teams, leads = policy['TEAMS'], policy['LEADS']
-names = {'research':'Research','app-loop':'Product','codex-starter':'Dev'}
-keys = [(t,n) for t in names for n in (leads[t], *teams[t])]
-def address(key):
-    team,node = key
-    return node.replace('.','-')+'@'+team
-addresses = {address(k) for k in keys}
-class Notice(Exception): pass
+import localrig as policy
+from localrig import RIG, Notice
+
+keys=[]
+leaders=set()
+roster={}
+addresses=set()
+def address(k):
+    return roster[k].get('canonicalSessionName') or k[1]+'@'+k[0]
+
+def worker(k):
+    if k in leaders: raise Notice('Lead는 종료할 수 없습니다')
+    if not any(t==k[0] for t,n in leaders): raise Notice('Lead 미확인 · 종료 잠금')
 
 def running(r):
     return r['sessionStatus']=='running'
@@ -34,9 +35,11 @@ previous = {}
 def resources():
     # Follow descendants of each tmux pane, counting shared pages proportionally.
     roots = {}
-    for line in policy['run']('tmux','list-panes','-a','-F','#{session_name} #{pane_pid}').splitlines():
+    for line in policy.run('tmux','list-panes','-a','-F','#{session_name} #{pane_pid}').splitlines():
         name,pid=line.rsplit(' ',1)
         if name in addresses: roots.setdefault(name,[]).append(int(pid))
+    if sys.platform=='darwin':
+        return policy.darwin_stats(roots,policy.run('/bin/ps','-axo','pid=,ppid=,rss=,pcpu='))
     children,ticks = {},{}
     for file in Path('/proc').glob('[0-9]*/stat'):
         try:
@@ -71,57 +74,66 @@ def resources():
     return result
 
 def snapshot():
-    fleet=policy['fleet']()
-    seats={k:fleet[k] for k in keys}
-    jobs=[q for q in policy['queue']() if {q['sourceSession'],q['destinationSession']} & addresses]
+    global keys,leaders,roster,addresses
+    seats=policy.fleet()
+    order,roles=policy.discover(seats,policy.load_roles())
+    active={r['canonicalSessionName'] for r in seats.values() if r['canonicalSessionName']}
+    jobs=[q for q in policy.queue() if {q['sourceSession'],q['destinationSession']} & active]
+    keys,leaders,roster,addresses=order,roles,seats,active
     try: stats=resources()
-    except (OSError,subprocess.SubprocessError): stats={}
+    except (OSError,ValueError,subprocess.SubprocessError): stats={}
     return seats,jobs,stats
 
 def verified(k):
-    r=policy['fleet']()[k]
-    if r['canonicalSessionName']!=address(k): raise Notice('좌석 이름 불일치')
+    current=policy.fleet()
+    r=current.get(k)
+    if (not r or r['rigId']!=roster[k]['rigId'] or not r['canonicalSessionName']
+        or r['canonicalSessionName']!=address(k) or '/' in address(k)
+        or any(x.startswith('-') for x in (*k,address(k)))
+        or policy.discover(current,policy.load_roles())[1]!=leaders):
+        raise Notice('좌석이나 구성이 변경됨 · R로 갱신하세요')
     return r
 
 def can_stop(k):
     r=verified(k)
     name=address(k)
-    if k[1]==leads[k[0]]: raise Notice('Lead는 상시 실행됩니다')
-    if not policy['free'](r): raise Notice('대기 상태와 복원 정보를 확인하세요')
-    if any(name in (q['sourceSession'],q['destinationSession']) for q in policy['queue']()):
+    worker(k)
+    if not policy.free(r): raise Notice('대기 상태와 복원 정보를 확인하세요')
+    if any(name in (q['sourceSession'],q['destinationSession']) for q in policy.queue()):
         raise Notice('연결된 작업이 남아 있습니다')
-    d=policy['rig']('seat','status',name)
+    d=policy.rig('seat','status',name)
     a=d['activityState']
     if (d['origin']!='launched' or a['activity']!='idle-at-prompt' or a['needsInput']['count']
-        or policy['rig']('seat','held-messages',name)['total']):
+        or policy.rig('seat','held-messages',name)['total']):
         raise Notice('입력 또는 메시지 확인이 필요합니다')
-    panes=policy['run']('tmux','list-panes','-s','-t','='+name,'-F','#{pane_in_mode} #{session_attached}').strip()
+    panes=policy.run('tmux','list-panes','-s','-t','='+name,'-F','#{pane_in_mode} #{session_attached}').strip()
     if panes!='0 0': raise Notice('연결된 터미널을 분리한 뒤 시도하세요')
     return r
 
 def change(k,wake):
-    with (policy['ROOT']/'lock').open('w') as lock:
+    policy.ROOT.mkdir(mode=0o700,parents=True,exist_ok=True)
+    with (policy.ROOT/'lock').open('w') as lock:
         try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         except BlockingIOError: raise Notice('자동 점검 중입니다. 잠시 후 다시 시도하세요')
         r=verified(k)
-        marker=policy['ROOT']/address(k)
+        marker=policy.ROOT/address(k)
         if wake and running(r): raise Notice('이미 실행 중입니다')
-        if not wake and k[1]==leads[k[0]]: raise Notice('Lead는 종료할 수 없습니다')
-        if not policy['plan'](*k): raise Notice('개별 복원 계획을 확인할 수 없습니다')
+        if not wake: worker(k)
+        if not policy.plan(*k): raise Notice('개별 복원 계획을 확인할 수 없습니다')
         if wake:
-            policy['run'](RIG,'launch',*k)
+            policy.run(RIG,'launch',*k)
             if not running(verified(k)): raise Notice('호출 결과를 확인하세요')
             marker.unlink(missing_ok=True)
             return '호출 완료'
         r=can_stop(k)
-        if not policy['free'](verified(k)): raise Notice('상태가 변경되어 중단했습니다')
-        marker.write_text(r['rigId'])
-        policy['run'](RIG,'seat','stop',address(k),'--reason','Dashboard idle worker sleep')
+        if not policy.free(verified(k)): raise Notice('상태가 변경되어 중단했습니다')
+        if (Path.home()/'.local/bin/rig-idle').is_file(): marker.write_text(r['rigId'])
+        policy.run(RIG,'seat','stop',address(k),'--reason','Dashboard idle worker sleep')
         if not verified(k)['intentionallyStopped']: raise Notice('종료 결과를 확인하세요')
         return '휴면 전환 완료'
 
 def assign(k,body,job_id):
-    if k[1]!=leads[k[0]] or not body.strip(): raise Notice('Lead와 작업 내용을 확인하세요')
+    if k not in leaders or not body.strip(): raise Notice('Lead와 작업 내용을 확인하세요')
     r=verified(k)
     if not running(r) or r['startupStatus']!='ready': raise Notice('Lead가 준비되지 않았습니다')
     if os.getenv('OPENRIG_SESSION_NAME'): raise Notice('관리 좌석 내부에서는 배정할 수 없습니다')
@@ -147,7 +159,7 @@ def attach(k):
             os.environ.pop('TMUX',None)
             os.execv(RIG,[RIG,'terminal','attach',address(k)])
         finally: os._exit(1)
-    def resize(*_): termios.tcsetwinsize(fd,termios.tcgetwinsize(0))
+    def resize(*_): fcntl.ioctl(fd,termios.TIOCSWINSZ,fcntl.ioctl(0,termios.TIOCGWINSZ,bytes(8)))
     try:
         resize()
         signal.signal(signal.SIGWINCH,resize)
@@ -232,14 +244,16 @@ def draw(win,data,idx,queue_mode,pos,msg):
     mem=sum(x[0] or 0 for x in stats.values())
     put(win,0,1,'OPENRIG   /   Dashboard',1,True)
     put(win,0,max(27,w-12),time.strftime('%H:%M:%S'),3)
-    put(win,1,1,f'실행 {n}/11    작업 {len(jobs)}    메모리 {mem} MiB    유휴 종료 10분',2)
+    metric='RSS' if sys.platform=='darwin' else 'PSS'
+    total=str(mem) if mem else '—'
+    put(win,1,1,f'실행 {n}/{len(seats)}    작업 {len(jobs)}    {metric} {total} MiB    {os.uname().nodename.split(".")[0]}',2)
     if h<10 or w<48:
         put(win,3,1,'화면을 48열 × 10행 이상으로 늘려 주세요',4)
         win.refresh()
         return
     if queue_mode:
         put(win,3,1,'작업 큐   /   진행 중 · 대기 · 보류',1,True)
-        if not jobs: put(win,5,2,'세 팀에 열린 작업이 없습니다.',3)
+        if not jobs: put(win,5,2,'열린 작업이 없습니다.',3)
         size=max(1,h-10)
         start=max(0,pos-size+1)
         for i,q in enumerate(jobs[start:start+size],start):
@@ -264,21 +278,24 @@ def draw(win,data,idx,queue_mode,pos,msg):
             y=i-start+4
             team,node=k
             r=seats[k]
-            lead=node==leads[team]
-            role=names[team]+' Lead' if lead else '  └ '+node.split('.')[1].title()
+            lead=k in leaders
+            role=('  └ '+node if any(t==team for t,n in leaders) else team+' / '+node)
+            if lead:
+                role='★ '+team+(' / '+node if len(team)+len(node)<=17 else ' Lead')
             label,color=state(r)
             count=sum(q['destinationSession']==address(k) for q in jobs)
             ram,cpu=stats.get(address(k),(None,None))
             if i==idx: put(win,y,0,' '*(w-1),5)
             def cell(x,s,p=0): put(win,y,x,s,5 if i==idx else p,lead)
             cell(0,'›' if i==idx else ' ')
-            cell(2,role,1 if lead else 0)
+            cell(2,clip(role,22),1 if lead else 0)
             cell(25,label,color)
             cell(36,str(count) if count else '·',4 if count else 3)
             cell(41,f'{ram:5}' if ram is not None else '    ·',3)
             cell(49,f'{cpu:5.1f}%' if cpu is not None else '    ·',3)
             cell(61,r['runtime'],3)
-        put(win,h-4,1,address(keys[idx])+'    /    Ctrl+] 접속 해제',3)
+        if keys: put(win,h-4,1,address(keys[idx])+'    /    Ctrl+] 접속 해제',3)
+        else: put(win,5,1,'표시할 로컬 작업 좌석이 없습니다.',3)
         put(win,h-2,1,'↑↓ 이동   Enter 접속   W 호출   S 휴면   Q 팀 Lead에 배정',1)
         put(win,h-1,1,'Tab 작업 큐   R 갱신   X 닫기',1)
     put(win,h-3,1,msg,4,True)
@@ -301,13 +318,15 @@ def main(win):
     while True:
         if time.monotonic()>=due:
             try:
+                selected=keys[idx] if keys else None
                 data=snapshot()
+                idx=keys.index(selected) if selected in keys else 0
                 valid=True
                 if msg.startswith('조회 실패'): msg=''
                 pos=min(pos,max(0,len(data[1])-1))
             except Exception as exc:
                 valid=False
-                msg='조회 실패 · 이전 상태 표시 · '+type(exc).__name__
+                msg='조회 실패 · '+(str(exc) if isinstance(exc,Notice) else type(exc).__name__)
             due=time.monotonic()+5
         if data: draw(win,data,idx,queue_mode,pos,msg)
         else:
@@ -315,14 +334,15 @@ def main(win):
             win.refresh()
         if os.getenv('OPENRIG_DASHBOARD_SMOKE')=='1':
             if not valid: raise RuntimeError('no snapshot')
-            (Path(__file__).parent/'smoke.ok').write_text(str(len(data[0])))
+            policy.CONFIG.mkdir(mode=0o700,parents=True,exist_ok=True)
+            (policy.CONFIG/'smoke.ok').write_text(str(len(data[0])))
             return
         try: key=win.get_wch()
         except c.error: continue
         if isinstance(key,str): key=key.lower()
         if key in ('x','\x1b'): return
         if key=='r': due=0
-        if not data: continue
+        if not data or not keys: continue
         if win.getmaxyx()[0]<10 or win.getmaxyx()[1]<48: continue
         if key=='\t': queue_mode=not queue_mode
         if key in (c.KEY_UP,c.KEY_DOWN,'j','k'):
@@ -340,7 +360,7 @@ def main(win):
         k=keys[idx]
         try:
             if key=='q':
-                lead=(k[0],leads[k[0]])
+                lead=policy.target(k,leaders)
                 body=ask(win,'작업 입력  →  '+address(lead))
                 if body and ask(win,'작업 배정  →  '+address(lead),body):
                     msg=assign(lead,body,'dashboard-'+uuid.uuid4().hex[:16])
@@ -350,8 +370,8 @@ def main(win):
                 msg='대시보드로 돌아왔습니다'
             else:
                 wake=key=='w'
-                if not wake and k[1]==leads[k[0]]: raise Notice('Lead는 상시 실행됩니다')
-                if ask(win,address(k),'이 좌석을 호출할까요?' if wake else '유휴 팀원을 종료하고 작업 배정 시 복원할까요?'):
+                if not wake: worker(k)
+                if ask(win,address(k),'이 좌석을 호출할까요?' if wake else '이 유휴 팀원을 종료할까요? W로 다시 호출할 수 있습니다.'):
                     win.erase()
                     put(win,2,2,'처리 중  ·  '+address(k),1)
                     win.refresh()

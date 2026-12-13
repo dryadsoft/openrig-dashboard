@@ -1,8 +1,8 @@
 id = "local.openrig"
 name = "OpenRig Dashboard"
-version = "1.0.0"
+version = "2.0.0"
 min_herdr_version = "0.9.5"
-platforms = ["linux"]
+platforms = ["linux", "macos"]
 
 [[panes]]
 id = "dashboard"
@@ -10,10 +10,10 @@ title = "OpenRig Dashboard"
 placement = "popup"
 width = "94%"
 height = "92%"
-command = ["/usr/bin/python3", "dashboard.py"]
+command = ["/bin/sh", "start.sh", "dashboard"]
 
 [[actions]]
 id = "open"
 title = "OpenRig Dashboard"
 contexts = ["workspace"]
-command = ["herdr", "plugin", "pane", "open", "--plugin", "local.openrig", "--entrypoint", "dashboard"]
+command = ["/bin/sh", "start.sh", "open"]

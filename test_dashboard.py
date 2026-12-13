@@ -1,21 +1,39 @@
-import unittest,os,pty,select,signal,termios,time
+import unittest, os
 from unittest.mock import patch
 import dashboard as d
+import localrig as p
 
 class Tests(unittest.TestCase):
-    def test_policy(self):
-        self.assertEqual(len(d.keys),11)
-        seats,jobs,usage=d.snapshot()
-        for team,node in d.leads.items():
-            with self.assertRaises(d.Notice):
-                d.can_stop((team,node))
-        self.assertTrue(usage)
+    def setUp(self):
+        self.rows={('starter',n):dict(rigId='abc',sessionStatus='running',
+            startupStatus='ready',canonicalSessionName=n.replace('.','-')+'@starter')
+            for n in ['dev.build','dev.qa','dev.review','dev.agy','orch.lead']}
+        with patch.object(p,'fleet',return_value=self.rows),patch.object(p,'load_roles',return_value={}),patch.object(p,'queue',return_value=[]),patch.object(d,'resources',return_value={}):
+            d.snapshot()
+
+    def test_local(self):
+        with patch.object(p,'rig',return_value=[dict(id='other',selected=True)]):
+            with self.assertRaises(p.Notice): p.fleet()
+
+    def test_topology(self):
+        self.assertEqual(len(d.keys),5)
+        self.assertEqual(d.keys[0],('starter','orch.lead'))
+        self.assertEqual(p.target(d.keys[-1],d.leaders),d.keys[0])
+        with self.assertRaises(p.Notice): d.worker(d.keys[0])
+        with self.assertRaises(p.Notice): p.target(d.keys[-1],set())
+        with self.assertRaises(p.Notice): p.target(d.keys[-1],{d.keys[0],d.keys[1]})
+        self.assertEqual(p.discover(self.rows,{'starter':['dev.qa']})[1],{('starter','dev.qa')})
         self.assertEqual(d.clip('가나다',5),'가나')
 
+    def test_mac(self):
+        output='1 0 10 0.0\n21 1 2048 2.5\n22 21 1024 3.0\n23 22 1024 4.0\n'
+        with patch.object(d.sys,'platform','darwin'),patch.object(p,'run',side_effect=['orch-lead@starter 21',output]):
+            self.assertEqual(d.resources(),{'orch-lead@starter':(4,9.5)})
+
     def test_assign(self):
-        with patch.object(d,'verified',return_value={'sessionStatus':'running','startupStatus':'ready'}),patch.object(d.subprocess,'run') as call:
+        with patch.dict(os.environ,{'OPENRIG_SESSION_NAME':''}),patch.object(d,'verified',return_value=self.rows[d.keys[0]]),patch.object(d.subprocess,'run') as call:
             d.assign(d.keys[0],'시장 조사 $(echo test)','dashboard-test')
-            self.assertIn('research-lead@research',call.call_args.args[0])
+            self.assertIn('orch-lead@starter',call.call_args.args[0])
             self.assertEqual(call.call_args.kwargs['input'],'시장 조사 $(echo test)')
             with self.assertRaises(d.Notice): d.assign(d.keys[1],'bad','test')
             self.assertEqual(call.call_count,1)
@@ -24,44 +42,9 @@ class Tests(unittest.TestCase):
         with patch.object(d,'verified',return_value={'lifecycleState':'running','sessionStatus':'running','startupStatus':'ready','activity':'working'}):
             with self.assertRaises(d.Notice): d.can_stop(d.keys[1])
 
-    def test_pty(self):
-        child,fd=pty.fork()
-        if not child:
-            os.environ['TERM']='xterm-256color'
-            termios.tcsetwinsize(0,(26,95))
-            os.execv('/usr/bin/python3',['python3',str(d.Path(d.__file__))])
-        def waitfor(s,timeout=8):
-            buf=b''
-            end=time.monotonic()+timeout
-            while time.monotonic()<end:
-                if select.select([fd],[],[],0.25)[0]:
-                    buf+=os.read(fd,65536)
-                    if s.encode() in buf: return
-            self.fail('screen timeout '+s)
-        try:
-            waitfor('Research Lead')
-            os.write(fd,b'j')
-            waitfor('market')
-            os.write(fd,b'q')
-            waitfor('작업 입력')
-            os.write(fd,'입력 확인'.encode())
-            waitfor('입')
-            os.write(fd,b'\x1b')
-            waitfor('research-market')
-            os.write(fd,b'\t')
-            waitfor('보류')
-            os.write(fd,b'\t')
-            waitfor('research-market')
-            os.write(fd,b'k')
-            waitfor('lead')
-            os.write(fd,b'\r')
-            time.sleep(2)
-            clients=d.policy['run']('tmux','list-clients','-F','#{session_name}')
-            self.assertIn('research-lead@research',clients)
-            os.write(fd,b'\x1d')
-            waitfor('돌아왔습니다')
-            os.write(fd,b'x')
-        finally:
-            os.close(fd)
-            os.waitpid(child,0)
+    def test_empty(self):
+        with patch.object(p,'fleet',return_value={}),patch.object(p,'load_roles',return_value={}),patch.object(p,'queue',return_value=[]),patch.object(d,'resources',return_value={}):
+            self.assertEqual(d.snapshot(),({},[],{}))
+            self.assertFalse(d.keys)
+
 if __name__=='__main__': unittest.main()
