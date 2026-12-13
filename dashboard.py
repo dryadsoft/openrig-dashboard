@@ -1,0 +1,365 @@
+#!/usr/bin/python3
+"""Herdr popup for the three local OpenRig teams."""
+import curses as c
+import getpass, fcntl, json, os, pty, runpy, select, signal, subprocess, sys
+import termios, time, tty, unicodedata, uuid
+from pathlib import Path
+
+HOME = Path.home()
+os.environ['PATH'] = f'{HOME}/.npm-global/bin:{HOME}/.local/bin:/usr/bin:/bin'
+RIG = str(HOME/'.npm-global/bin/rig')
+policy = runpy.run_path(str(HOME/'.local/bin/rig-idle'))
+teams, leads = policy['TEAMS'], policy['LEADS']
+names = {'research':'Research','app-loop':'Product','codex-starter':'Dev'}
+keys = [(t,n) for t in names for n in (leads[t], *teams[t])]
+def address(key):
+    team,node = key
+    return node.replace('.','-')+'@'+team
+addresses = {address(k) for k in keys}
+class Notice(Exception): pass
+
+def running(r):
+    return r['sessionStatus']=='running'
+
+def state(r):
+    if r['needsAttention']: return '확인 필요',4
+    if not running(r):
+        return ('휴면',3) if r['intentionallyStopped'] else ('오프라인',4)
+    if r['startupStatus']!='ready': return '시작 중',4
+    if r['activity']=='working': return '작업 중',1
+    if r['activity']=='idle': return '대기',2
+    return '확인 중',4
+
+previous = {}
+def resources():
+    # Follow descendants of each tmux pane, counting shared pages proportionally.
+    roots = {}
+    for line in policy['run']('tmux','list-panes','-a','-F','#{session_name} #{pane_pid}').splitlines():
+        name,pid=line.rsplit(' ',1)
+        if name in addresses: roots.setdefault(name,[]).append(int(pid))
+    children,ticks = {},{}
+    for file in Path('/proc').glob('[0-9]*/stat'):
+        try:
+            fields=file.read_text().rsplit(')',1)[1].split()
+            pid=int(file.parent.name)
+            children.setdefault(int(fields[1]),[]).append(pid)
+            ticks[pid]=(fields[19],int(fields[11])+int(fields[12]))
+        except (ValueError,IndexError,OSError): pass
+    now=time.monotonic()
+    result={}
+    for name,stack in roots.items():
+        mem=delta=0
+        seen=set()
+        stamp,old=previous.get(name,(now,{}))
+        while stack:
+            pid=stack.pop()
+            if pid in seen or pid not in ticks: continue
+            seen.add(pid)
+            stack.extend(children.get(pid,[]))
+            start,total=ticks[pid]
+            if pid in old and old[pid][0]==start: delta+=max(0,total-old[pid][1])
+            try:
+                with open(f'/proc/{pid}/smaps_rollup') as f:
+                    for line in f:
+                        if line.startswith('Pss:'):
+                            mem+=int(line.split()[1])
+                            break
+            except OSError: pass
+        previous[name]=now,{i:ticks[i] for i in seen}
+        cpu=delta*100/os.sysconf('SC_CLK_TCK')/(now-stamp) if now>stamp else None
+        result[name]=(round(mem/1024) if mem else None,cpu)
+    return result
+
+def snapshot():
+    fleet=policy['fleet']()
+    seats={k:fleet[k] for k in keys}
+    jobs=[q for q in policy['queue']() if {q['sourceSession'],q['destinationSession']} & addresses]
+    try: stats=resources()
+    except (OSError,subprocess.SubprocessError): stats={}
+    return seats,jobs,stats
+
+def verified(k):
+    r=policy['fleet']()[k]
+    if r['canonicalSessionName']!=address(k): raise Notice('좌석 이름 불일치')
+    return r
+
+def can_stop(k):
+    r=verified(k)
+    name=address(k)
+    if k[1]==leads[k[0]]: raise Notice('Lead는 상시 실행됩니다')
+    if not policy['free'](r): raise Notice('대기 상태와 복원 정보를 확인하세요')
+    if any(name in (q['sourceSession'],q['destinationSession']) for q in policy['queue']()):
+        raise Notice('연결된 작업이 남아 있습니다')
+    d=policy['rig']('seat','status',name)
+    a=d['activityState']
+    if (d['origin']!='launched' or a['activity']!='idle-at-prompt' or a['needsInput']['count']
+        or policy['rig']('seat','held-messages',name)['total']):
+        raise Notice('입력 또는 메시지 확인이 필요합니다')
+    panes=policy['run']('tmux','list-panes','-s','-t','='+name,'-F','#{pane_in_mode} #{session_attached}').strip()
+    if panes!='0 0': raise Notice('연결된 터미널을 분리한 뒤 시도하세요')
+    return r
+
+def change(k,wake):
+    with (policy['ROOT']/'lock').open('w') as lock:
+        try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError: raise Notice('자동 점검 중입니다. 잠시 후 다시 시도하세요')
+        r=verified(k)
+        marker=policy['ROOT']/address(k)
+        if wake and running(r): raise Notice('이미 실행 중입니다')
+        if not wake and k[1]==leads[k[0]]: raise Notice('Lead는 종료할 수 없습니다')
+        if not policy['plan'](*k): raise Notice('개별 복원 계획을 확인할 수 없습니다')
+        if wake:
+            policy['run'](RIG,'launch',*k)
+            if not running(verified(k)): raise Notice('호출 결과를 확인하세요')
+            marker.unlink(missing_ok=True)
+            return '호출 완료'
+        r=can_stop(k)
+        if not policy['free'](verified(k)): raise Notice('상태가 변경되어 중단했습니다')
+        marker.write_text(r['rigId'])
+        policy['run'](RIG,'seat','stop',address(k),'--reason','Dashboard idle worker sleep')
+        if not verified(k)['intentionallyStopped']: raise Notice('종료 결과를 확인하세요')
+        return '휴면 전환 완료'
+
+def assign(k,body,job_id):
+    if k[1]!=leads[k[0]] or not body.strip(): raise Notice('Lead와 작업 내용을 확인하세요')
+    r=verified(k)
+    if not running(r) or r['startupStatus']!='ready': raise Notice('Lead가 준비되지 않았습니다')
+    if os.getenv('OPENRIG_SESSION_NAME'): raise Notice('관리 좌석 내부에서는 배정할 수 없습니다')
+    args=[RIG,'queue','create','--source',getpass.getuser()+'@external','--destination',address(k),
+          '--id',job_id,'--tags','dashboard','--body','-','--json']
+    try:
+        subprocess.run(args,input=body,text=True,stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL,check=True,timeout=25)
+    except subprocess.SubprocessError:
+        raise Notice('등록 미확인 · 재전송 전 큐 확인 '+job_id)
+    return '등록 완료  '+job_id
+
+def attach(k):
+    if not running(verified(k)): raise Notice('먼저 W로 호출하세요')
+    # A separate client allows Ctrl-] to leave without sending keystrokes to the agent.
+    c.def_prog_mode()
+    c.endwin()
+    old=termios.tcgetattr(0)
+    handler=signal.getsignal(signal.SIGWINCH)
+    pid,fd=pty.fork()
+    if pid==0:
+        try:
+            os.environ.pop('TMUX',None)
+            os.execv(RIG,[RIG,'terminal','attach',address(k)])
+        finally: os._exit(1)
+    def resize(*_): termios.tcsetwinsize(fd,termios.tcgetwinsize(0))
+    try:
+        resize()
+        signal.signal(signal.SIGWINCH,resize)
+        tty.setraw(0)
+        while True:
+            for src in select.select([0,fd],[],[])[0]:
+                data=os.read(src,8192)
+                if not data or (src==0 and b'\x1d' in data): return
+                os.write(fd if src==0 else 1,data)
+    except OSError: pass
+    finally:
+        signal.signal(signal.SIGWINCH,handler)
+        os.close(fd)
+        termios.tcsetattr(0,termios.TCSADRAIN,old)
+        os.waitpid(pid,0)
+        c.reset_prog_mode()
+
+def clean(s):
+    return ''.join(ch if ch.isprintable() else ' ' for ch in str(s))
+def width(ch): return 2 if unicodedata.east_asian_width(ch) in 'WF' else 1
+def clip(s,n):
+    out=[]
+    for ch in clean(s):
+        n-=width(ch)
+        if n<0: break
+        out.append(ch)
+    return ''.join(out)
+def wrap(s,n):
+    result=[]
+    while s and n>2:
+        part=clip(s,n)
+        result.append(part)
+        s=s[len(part):]
+    return result
+
+def put(win,y,x,s,color=0,bold=False):
+    h,w=win.getmaxyx()
+    if 0<=y<h and 0<=x<w-1:
+        try: win.addstr(y,x,clip(s,w-x-1),c.color_pair(color)|(c.A_BOLD if bold else 0))
+        except c.error: pass
+
+def ask(win,title,body=None,detail=False):
+    text=''
+    page=0
+    win.timeout(-1)
+    try:
+        while True:
+            h,w=win.getmaxyx()
+            win.erase()
+            put(win,1,2,title,1,True)
+            lines=wrap((text+'▏') if body is None else body,w-5)
+            size=max(1,h-6)
+            pages=max(1,(len(lines)+size-1)//size)
+            page=min(page,pages-1)
+            visible=lines[page*size:(page+1)*size] if body is not None else lines[-size:]
+            for i,line in enumerate(visible): put(win,3+i,2,line)
+            if pages>1 and body is not None: put(win,h-3,2,f'← →  {page+1}/{pages}',3)
+            put(win,h-2,2,'아무 키나 눌러 돌아가기' if detail else ('Enter  검토   Esc  취소' if body is None else 'Y  확인   그 외  취소'),4)
+            win.refresh()
+            key=win.get_wch()
+            if key==c.KEY_RESIZE: continue
+            if body is not None:
+                if key==c.KEY_RIGHT:
+                    page=min(pages-1,page+1)
+                    continue
+                if key==c.KEY_LEFT:
+                    page=max(0,page-1)
+                    continue
+                return key in ('Y','y')
+            if key=='\x1b': return ''
+            if key in ('\n','\r',c.KEY_ENTER): return text.strip()
+            if key in (c.KEY_BACKSPACE,'\x7f','\b'): text=text[:-1]
+            elif key=='\x15': text=''
+            elif isinstance(key,str) and key.isprintable() and len(text)<2000: text+=key
+    finally: win.timeout(250)
+
+def draw(win,data,idx,queue_mode,pos,msg):
+    seats,jobs,stats=data
+    h,w=win.getmaxyx()
+    win.erase()
+    n=sum(running(r) for r in seats.values())
+    mem=sum(x[0] or 0 for x in stats.values())
+    put(win,0,1,'OPENRIG   /   Dashboard',1,True)
+    put(win,0,max(27,w-12),time.strftime('%H:%M:%S'),3)
+    put(win,1,1,f'실행 {n}/11    작업 {len(jobs)}    메모리 {mem} MiB    유휴 종료 10분',2)
+    if h<10 or w<48:
+        put(win,3,1,'화면을 48열 × 10행 이상으로 늘려 주세요',4)
+        win.refresh()
+        return
+    if queue_mode:
+        put(win,3,1,'작업 큐   /   진행 중 · 대기 · 보류',1,True)
+        if not jobs: put(win,5,2,'세 팀에 열린 작업이 없습니다.',3)
+        size=max(1,h-10)
+        start=max(0,pos-size+1)
+        for i,q in enumerate(jobs[start:start+size],start):
+            put(win,4+i-start,1,('› ' if i==pos else '  ')+
+                f"{q['state']:<12} {q['destinationSession']}  {q.get('summary') or q['qitemId']}",5 if i==pos else 0)
+        if jobs:
+            q=jobs[pos]
+            put(win,h-6,1,q['qitemId'],1)
+            put(win,h-5,1,f"{q['sourceSession']} → {q['destinationSession']}",3)
+            put(win,h-4,1,q.get('summary') or q.get('displayText') or '')
+        put(win,h-1,1,'↑↓ 이동   Enter 상세   Tab 좌석   R 갱신   X 닫기',1)
+    else:
+        put(win,3,2,'팀 / 좌석',3)
+        put(win,3,25,'상태',3)
+        put(win,3,36,'작업',3)
+        put(win,3,43,'MiB',3)
+        put(win,3,51,'CPU',3)
+        put(win,3,61,'런타임',3)
+        size=h-8
+        start=max(0,min(idx-size//2,len(keys)-size))
+        for i,k in enumerate(keys[start:start+size],start):
+            y=i-start+4
+            team,node=k
+            r=seats[k]
+            lead=node==leads[team]
+            role=names[team]+' Lead' if lead else '  └ '+node.split('.')[1].title()
+            label,color=state(r)
+            count=sum(q['destinationSession']==address(k) for q in jobs)
+            ram,cpu=stats.get(address(k),(None,None))
+            if i==idx: put(win,y,0,' '*(w-1),5)
+            def cell(x,s,p=0): put(win,y,x,s,5 if i==idx else p,lead)
+            cell(0,'›' if i==idx else ' ')
+            cell(2,role,1 if lead else 0)
+            cell(25,label,color)
+            cell(36,str(count) if count else '·',4 if count else 3)
+            cell(41,f'{ram:5}' if ram is not None else '    ·',3)
+            cell(49,f'{cpu:5.1f}%' if cpu is not None else '    ·',3)
+            cell(61,r['runtime'],3)
+        put(win,h-4,1,address(keys[idx])+'    /    Ctrl+] 접속 해제',3)
+        put(win,h-2,1,'↑↓ 이동   Enter 접속   W 호출   S 휴면   Q 팀 Lead에 배정',1)
+        put(win,h-1,1,'Tab 작업 큐   R 갱신   X 닫기',1)
+    put(win,h-3,1,msg,4,True)
+    win.refresh()
+
+def main(win):
+    c.curs_set(0)
+    c.use_default_colors()
+    for i,fg in enumerate([c.COLOR_CYAN,c.COLOR_GREEN,c.COLOR_WHITE,c.COLOR_YELLOW,c.COLOR_BLACK],1):
+        c.init_pair(i,fg,c.COLOR_CYAN if i==5 else -1)
+    win.timeout(250)
+    idx=pos=0
+    queue_mode=False
+    data=None
+    msg=''
+    due=0
+    valid=False
+    put(win,1,2,'OpenRig  ·  좌석 확인 중…',1)
+    win.refresh()
+    while True:
+        if time.monotonic()>=due:
+            try:
+                data=snapshot()
+                valid=True
+                if msg.startswith('조회 실패'): msg=''
+                pos=min(pos,max(0,len(data[1])-1))
+            except Exception as exc:
+                valid=False
+                msg='조회 실패 · 이전 상태 표시 · '+type(exc).__name__
+            due=time.monotonic()+5
+        if data: draw(win,data,idx,queue_mode,pos,msg)
+        else:
+            put(win,3,1,msg+'   R 재시도   X 닫기',4)
+            win.refresh()
+        if os.getenv('OPENRIG_DASHBOARD_SMOKE')=='1':
+            if not valid: raise RuntimeError('no snapshot')
+            (Path(__file__).parent/'smoke.ok').write_text(str(len(data[0])))
+            return
+        try: key=win.get_wch()
+        except c.error: continue
+        if isinstance(key,str): key=key.lower()
+        if key in ('x','\x1b'): return
+        if key=='r': due=0
+        if not data: continue
+        if win.getmaxyx()[0]<10 or win.getmaxyx()[1]<48: continue
+        if key=='\t': queue_mode=not queue_mode
+        if key in (c.KEY_UP,c.KEY_DOWN,'j','k'):
+            step=1 if key in (c.KEY_DOWN,'j') else -1
+            if queue_mode: pos=(pos+step)%max(1,len(data[1]))
+            else: idx=(idx+step)%len(keys)
+            if valid: msg=''
+        enter=key in ('\n','\r',c.KEY_ENTER)
+        if queue_mode:
+            if enter and data[1]:
+                q=data[1][pos]
+                ask(win,q['qitemId'],str(q.get('displayText') or q.get('summary') or q['state']),True)
+            continue
+        if not valid or not (enter or key in ('w','s','q')): continue
+        k=keys[idx]
+        try:
+            if key=='q':
+                lead=(k[0],leads[k[0]])
+                body=ask(win,'작업 입력  →  '+address(lead))
+                if body and ask(win,'작업 배정  →  '+address(lead),body):
+                    msg=assign(lead,body,'dashboard-'+uuid.uuid4().hex[:16])
+            elif enter:
+                attach(k)
+                win.clear()
+                msg='대시보드로 돌아왔습니다'
+            else:
+                wake=key=='w'
+                if not wake and k[1]==leads[k[0]]: raise Notice('Lead는 상시 실행됩니다')
+                if ask(win,address(k),'이 좌석을 호출할까요?' if wake else '유휴 팀원을 종료하고 작업 배정 시 복원할까요?'):
+                    win.erase()
+                    put(win,2,2,'처리 중  ·  '+address(k),1)
+                    win.refresh()
+                    msg=change(k,wake)
+        except Notice as exc: msg=str(exc)
+        except Exception as exc: msg='실행 결과 확인 필요 · '+type(exc).__name__
+        due=0
+
+if __name__=='__main__':
+    try: c.wrapper(main)
+    except KeyboardInterrupt: pass
