@@ -1,0 +1,205 @@
+<p align="center">
+  <a href="https://github.com/dryadsoft/openrig-dashboard/blob/main/README.md"><kbd> 🇰🇷 한국어 </kbd></a>
+  &nbsp;
+  <a href="https://github.com/dryadsoft/openrig-dashboard/blob/main/README.en.md"><kbd> 🇺🇸 English </kbd></a>
+</p>
+
+# OpenRig Dashboard
+
+**Linux & macOS** · Herdr TUI · v2.0.0
+
+Open a popup in Herdr to inspect local OpenRig teams, check the queue, assign work to a Lead, and wake idle workers. Each installation manages the computer it runs on. No SSH connection or central server is required. The dashboard interface is in Korean.
+
+## Recommended setup · Ask your AI
+
+Paste this prompt into a coding assistant on the computer where you use Herdr. It needs access to the linked README, a local terminal, and your Herdr configuration.
+
+```text
+https://raw.githubusercontent.com/dryadsoft/openrig-dashboard/main/README.en.md
+
+Read this README and follow “AI installation instructions” to install OpenRig Dashboard from GitHub in Herdr on this computer.
+Bind the popup to the current Herdr prefix followed by lowercase d (default Ctrl+B, then d). Preserve my prefix and existing shortcuts.
+Back up the configuration, install the plugin, validate and reload the configuration, and open the popup to verify it.
+Keep my sessions running and do not assign real work. Tell me what you verified and what I still need to check.
+```
+
+Prefer to do it yourself? [Follow the six steps below](#manual).
+
+## Requirements
+
+- Run Herdr TUI 0.9.5+ and OpenRig locally on the same computer. The reference CLI version is OpenRig 0.7.30. Make sure Git, tmux, and Python 3.9+ with `curses` are available. No GitHub login is needed.
+
+<details>
+<summary><strong>AI installation instructions</strong></summary>
+
+When the user asks you to install, follow these steps in a local terminal as the user who runs Herdr.
+
+### 1. Inspect the local environment
+
+```sh
+herdr --version
+herdr status server
+rig --version
+rig host ls
+git --version
+tmux -V
+python3 -c 'import curses, sys; print(sys.version); assert sys.version_info >= (3, 9)'
+herdr plugin list
+herdr --help 2>&1 | grep '^Config:'
+```
+
+- Check that the local host is selected before running `rig ps --nodes -A`. Do not change the selected host or operate a remote rig. Report missing prerequisites. Keep existing sessions and OpenRig policies intact.
+
+### 2. Choose the installation path
+
+[Manifest](https://github.com/dryadsoft/openrig-dashboard/blob/main/herdr-plugin.toml) · [Launcher](https://github.com/dryadsoft/openrig-dashboard/blob/main/start.sh) · [Dashboard](https://github.com/dryadsoft/openrig-dashboard/blob/main/dashboard.py) · [OpenRig adapter](https://github.com/dryadsoft/openrig-dashboard/blob/main/localrig.py)
+
+Review the source and installation preview. Choose the matching action.
+
+| Current state | Action |
+|---|---|
+| New installation | `herdr plugin install dryadsoft/openrig-dashboard` |
+| Same GitHub source | Run `herdr plugin update local.openrig` only if needed. |
+| Disabled | Verify the source, then run `herdr plugin enable local.openrig`. |
+| Local link or another source | Preserve local changes and confirm before replacing the installation. |
+
+For an approved migration, record the original path, run `herdr plugin unlink local.openrig`, then install from GitHub. If installation fails, relink the saved path with `herdr plugin link "<original path>" --enabled`.
+
+### 3. Register the shortcut
+
+Use the actual `Config:` path reported by Herdr, including any `HERDR_CONFIG_PATH` override. Back up the existing file before editing. Preserve its contents and the current prefix.
+
+- Keep an existing binding for this action. If another command uses `prefix+d`, leave it intact and suggest an unused alternative. Check both custom and default keys. If available, append this block **once**.
+
+```toml
+[[keys.command]]
+key = "prefix+d"
+type = "plugin_action"
+command = "local.openrig.open"
+```
+
+### 4. Verify and report
+
+```sh
+herdr config check && herdr server reload-config
+herdr plugin list
+herdr plugin action list --plugin local.openrig
+herdr plugin action invoke local.openrig.open
+```
+
+- If validation or reload fails, restore the backup and recheck it. Keep existing sessions running. Compare the popup with the local seat list, excluding Kernel. Do not wake or stop workers or submit test jobs. Report the installed version, configuration and backup paths, active shortcut, and test results. Distinguish a successful action invocation from a physical keypress test.
+
+</details>
+
+## Controls
+
+| Key | Action |
+|---|---|
+| `Ctrl+B`, `d` | Open with the default prefix, then lowercase d |
+| ↑ ↓ or `k` `j` | Select a seat or job |
+| `Enter` | Attach to a running seat or view job details |
+| `Ctrl+]` | Detach and return to the popup |
+| `W` | Wake a seat with a valid restore plan |
+| `S` | Stop an idle, unattached worker after confirmation |
+| `Q` | Draft a task for the Lead, review with Enter, submit with Y |
+| ← → | Page through a long confirmation |
+| `Tab` | Toggle seats and active jobs |
+| `R` | Refresh now |
+| `Esc` or `X` | Close the popup from the main screen |
+
+## Local behavior
+
+- Refreshes every five seconds. Linux shows PSS and CPU use since the last sample. macOS sums RSS and %CPU from `ps`. These metrics differ across platforms. Inaccessible tmux sessions can prevent measurement or stopping a worker.
+
+- For multiple Leads, press `Q` on the intended Lead. Assignment and stopping are blocked if no Lead is recognized. Override detection by rig name and logical seat IDs in `~/.config/openrig-dashboard/leads.json`.
+
+```json
+{"example": ["ops.coordinator"]}
+```
+
+- Jobs use the local username followed by `@external`. Check the job ID and queue before retrying. Never enter secrets.
+
+- The dashboard shares locks and sleep markers with an existing `rig-idle` setup. It creates no seats, boot services, or idle timers. Use `W` to resume workers manually.
+
+## Updates and removal
+
+- Update a GitHub installation with `herdr plugin update local.openrig`.
+- For a local installation, run `sh install.sh` in the extracted folder. Files go to `~/.local/share/openrig-dashboard` and backups to `~/.config/openrig-dashboard/backup-*`.
+- To remove the plugin, delete only its shortcut block, then run `herdr config check && herdr server reload-config`. Use `herdr plugin uninstall local.openrig` for GitHub installations or `herdr plugin unlink local.openrig` for local links. Local backups and OpenRig services remain intact.
+
+<a id="manual"></a>
+
+## Manual walkthrough
+
+For a first installation, open Terminal on your Mac or a terminal on Linux. Keep the same window open. Copy each command, press Enter, and check the result before continuing.
+
+### 1. Check your setup
+
+```sh
+herdr status server
+rig host ls
+herdr plugin list
+```
+
+Check for a running Herdr server and a local OpenRig selection. If `local.openrig` is already enabled, skip to step 3. If a command is missing, use the AI prompt above to check prerequisites.
+
+### 2. Install the plugin
+
+```sh
+herdr plugin install dryadsoft/openrig-dashboard
+```
+
+Check the repository name and plugin ID in the preview, then confirm installation.
+
+### 3. Open it once
+
+```sh
+herdr plugin action invoke local.openrig.open
+```
+
+Look for the popup in Herdr. Press Esc to close it. The next steps add the keyboard shortcut.
+
+### 4. Back up the settings
+
+```sh
+cfg="$(herdr --help 2>&1 | sed -n 's/^Config: *//p' | head -n 1)"
+printf '%s\n' "$cfg"
+```
+
+You should see a path ending in `config.toml`. If it is blank, stop and use the AI prompt. Otherwise, back up the file and open the editor.
+
+```sh
+if [ -n "$cfg" ]; then
+  backup="$cfg.backup-$(date +%Y%m%d-%H%M%S)"
+  if [ -f "$cfg" ]; then cp -p "$cfg" "$backup"; else touch "$backup"; fi && nano "$cfg"
+fi
+```
+
+### 5. Add the shortcut
+
+In nano, use Ctrl+W (Ctrl+F in some versions) to search for `local.openrig.open` and `prefix+d` separately. If either is present, exit with Ctrl+X and check the existing shortcut. Otherwise, paste these four lines at the **end of the file**.
+
+```toml
+[[keys.command]]
+key = "prefix+d"
+type = "plugin_action"
+command = "local.openrig.open"
+```
+
+**Save and exit** `Ctrl+O` → `Enter` → `Ctrl+X`
+
+### 6. Apply and open
+
+```sh
+herdr config check && herdr server reload-config
+```
+
+After validation succeeds, return to Herdr. **Press Ctrl+B, release both keys, then press lowercase d.** Use the Control key on a Mac. If you customized the prefix, use yours first.
+
+**If validation fails**
+
+In the same terminal, restore the backup from step 4. You can still use the command in step 3 to open the dashboard.
+
+```sh
+cp -p "$backup" "$cfg" && herdr config check && herdr server reload-config
+```
