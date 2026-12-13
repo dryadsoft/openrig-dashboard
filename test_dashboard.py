@@ -61,33 +61,45 @@ class Projects(unittest.TestCase):
         (self.app/'.git').touch()
         (self.app.parents[1]/'.git').mkdir()
 
-    def test_discover(self):
-        (self.root/'link').symlink_to(self.root)
-        (self.root/'node_modules'/'hidden'/'.git').mkdir(parents=True)
-        (self.app.parent/'other').mkdir()
-        (self.app.parent/'other'/'package.json').touch()
-        self.assertEqual(d.projects.discover(self.root), list(map(str, [
-            self.app.parents[1], self.app.parent/'other', self.app])))
+    def test_manual_only(self):
+        path = str(self.app.resolve())
+        d.projects.save(path, [])
+        self.assertEqual(d.projects.load(), (None, []))
+        with patch.object(d.Path, 'iterdir', side_effect=AssertionError('unexpected scan')):
+            self.assertIsNone(self.pick(['\n', '\x1b', '\x1b']))
+
+    def test_unregister(self):
+        path = str(self.app.resolve())
+        other = str(self.root.resolve())
+        d.projects.save(path, [path, other])
+        self.assertEqual(self.pick(['\x18', 'n', '\x1b'], path), path)
+        self.assertEqual(d.projects.load(), (path, [path, other]))
+        self.assertIsNone(self.pick(['\x18', 'y', '\x1b'], path))
+        self.assertEqual(d.projects.load(), (None, [other]))
+        self.assertTrue(self.app.is_dir())
 
     def pick(self, sequence, current=None):
         from unittest.mock import Mock
         win = Mock()
         win.getmaxyx.return_value = (15, 80)
         win.get_wch.side_effect = sequence
-        with patch.object(d, 'put'), patch.object(d.projects, 'discover', return_value=[str(self.app)]):
+        with patch.object(d, 'put'):
             return d.pick_project(win, current)
 
     def test_select_and_clear(self):
         self.assertEqual(d.projects.load(), (None, []))
-        path = self.pick(list('APP\n'))
-        self.assertEqual(d.projects.load(), (path, []))
+        path = str(self.app.resolve())
+        d.projects.save(None, [path])
+        self.assertEqual(self.pick(list('APP\n')), path)
+        self.assertEqual(d.projects.load(), (path, [path]))
         self.assertEqual(self.pick(['\x1b'], path), path)
         self.assertIsNone(self.pick(['\x04'], path))
-        self.assertEqual(d.projects.load(), (None, []))
+        self.assertEqual(d.projects.load(), (None, [path]))
 
     def test_manual(self):
         path = str(self.root.resolve())
-        self.assertEqual(self.pick(list('+'+path+'\n')), path)
+        for _ in range(2):
+            self.assertEqual(self.pick(list('+'+path+'\n')), path)
         self.assertEqual(d.projects.load(), (path, [path]))
         with self.assertRaises(p.Notice):
             self.pick(list('+relative\n'), path)

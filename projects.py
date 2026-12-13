@@ -30,12 +30,13 @@ def load():
     except FileNotFoundError:
         return None, []
     except (OSError, ValueError):
-        raise Notice('projects.json 읽기 실패 · P로 다시 선택하세요')
+        raise Notice('projects.json 읽기 실패 · 파일을 확인하세요')
     if isinstance(data, dict):
         selected, extra = data.get('selected'), data.get('extra', [])
         if (selected is None or valid_path(selected)) and isinstance(extra, list) and all(map(valid_path, extra)):
-            return selected, extra
-    raise Notice('projects.json 형식 오류 · P로 다시 선택하세요')
+            # In 2.1, an auto-discovered selection could be outside the manual list.
+            return selected if selected in extra else None, list(dict.fromkeys(extra))
+    raise Notice('projects.json 형식 오류 · 파일을 확인하세요')
 
 
 def save(selected, extra):
@@ -48,32 +49,6 @@ def save(selected, extra):
             os.replace(f.name, directory / 'projects.json')
         finally:
             Path(f.name).unlink(missing_ok=True)
-
-
-def children(folder):
-    try:
-        return [p for p in folder.iterdir() if not p.name.startswith('.')
-                and p.name not in ('node_modules', 'vendor', 'build', 'dist', 'Pods')
-                and not p.is_symlink() and p.is_dir() and str(p).isprintable()]
-    except OSError:
-        return []
-
-
-def discover(root):
-    # Stop at repository boundaries, except for app workspaces and submodules.
-    def visit(folder, depth):
-        if (folder / '.git').exists():
-            yield str(folder)
-            apps = folder / 'apps'
-            if not apps.is_symlink():
-                for app in children(apps):
-                    if (app / '.git').exists() or (app / 'package.json').is_file():
-                        yield str(app)
-            return
-        if depth:
-            for child in children(folder):
-                yield from visit(child, depth - 1)
-    return sorted(set(visit(root, 3)), key=str.casefold)
 
 
 def task(selected, body):

@@ -6,7 +6,7 @@
 
 # OpenRig Dashboard
 
-**Linux 및 Mac 지원** · Herdr TUI · v2.1.0
+**Linux 및 Mac 지원** · Herdr TUI · v2.2.0
 
 Herdr에서 로컬 OpenRig 팀의 상태와 작업 큐를 확인하고, Lead에게 작업을 맡기거나 팀원을 호출할 수 있는 팝업입니다. 새 워크스페이스를 만들지 않습니다.
 
@@ -113,8 +113,8 @@ herdr plugin action invoke local.openrig.open
 
 ## 프로젝트 선택
 
-1. `P`를 누르고 프로젝트 이름을 입력합니다. ↑ ↓로 이동하고 Enter로 선택합니다. `~/Documents/workspace` 아래 3단계까지 Git 저장소를 찾고, 저장소의 `apps/` 안에서 Git 또는 package.json이 있는 앱도 표시합니다.
-2. 목록에 없으면 `+`로 절대 경로나 `~/` 경로를 추가하세요. Esc는 취소, Ctrl+U는 검색 초기화, Ctrl+D는 선택 해제입니다.
+1. `P`를 누르고 `+`로 프로젝트 폴더의 절대 경로나 `~/` 경로를 입력합니다. Enter를 누르면 등록과 선택이 함께 됩니다. 직접 등록한 폴더만 표시하며 기존 자동 검색 목록은 가져오지 않습니다.
+2. 이름을 입력해 검색하고 ↑ ↓와 Enter로 선택합니다. Ctrl+U는 검색 초기화, Ctrl+D는 선택 해제입니다. Ctrl+X 후 Y를 누르면 목록에서만 제거합니다. 실제 폴더는 유지됩니다. Esc로 돌아갑니다.
 3. 좌석 화면에서 `Q`로 작업을 입력하세요. Enter로 Lead와 프로젝트 절대 경로, 요청 내용을 검토하고 Y로 확정합니다. 폴더가 사라졌으면 다시 선택해야 합니다. 선택을 해제하면 요청 내용만 보냅니다.
 
 마지막 선택과 직접 추가한 경로는 이 컴퓨터의 `~/.config/openrig-dashboard/projects.json`에 저장됩니다. 선택은 Dashboard의 모든 팀에 공통으로 적용됩니다. 경로는 작업 본문에 전달되며 Lead의 실행 폴더는 유지됩니다.

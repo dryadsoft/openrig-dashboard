@@ -240,23 +240,19 @@ def ask(win,title,body=None,detail=False):
 
 def pick_project(win, current):
     root = Path.home() / 'Documents/workspace'
-    try:
-        _, extra = projects.load()
-    except Notice:
-        extra = []
-    paths = list(dict.fromkeys(([current] if current else []) + extra + projects.discover(root)))
+    _, paths = projects.load()
     query = ''
     idx = 0
     win.timeout(-1)
     try:
         while True:
             choices = [p for p in paths if query.casefold() in p.casefold()]
-            rows = choices + ['+ 직접 경로 입력', '프로젝트 선택 해제']
+            rows = choices + ['+ 프로젝트 등록', '프로젝트 선택 해제']
             h, w = win.getmaxyx()
             size = max(1, h-7)
             start = max(0, min(idx-size//2, len(rows)-size))
             win.erase()
-            put(win, 0, 1, f'프로젝트 선택   {idx+1}/{len(rows)}', 1, True)
+            put(win, 0, 1, f'등록 프로젝트   {len(choices)}/{len(paths)}개', 1, True)
             put(win, 1, 1, '검색  '+query+'▏', 2)
             for y, path in enumerate(rows[start:start+size], 3):
                 active = y-3+start == idx
@@ -264,12 +260,25 @@ def pick_project(win, current):
                 put(win, y, 1, ('› ' if active else '  ')+label, 5 if active else 0)
             if idx < len(choices):
                 put(win, h-3, 1, choices[idx], 3)
-            put(win, h-2, 1, '↑↓ 이동   Enter 선택   + 경로 입력   Esc 취소', 1)
-            put(win, h-1, 1, '이름으로 검색   Ctrl+U 검색 지우기   Ctrl+D 선택 해제', 3)
+            elif not choices:
+                put(win, h-3, 1, '검색 결과가 없습니다' if paths else '+를 눌러 첫 프로젝트를 등록하세요', 3)
+            put(win, h-2, 1, '↑↓ 이동   Enter 선택   + 등록   Esc 취소', 1)
+            put(win, h-1, 1, 'Ctrl+X 등록 해제   Ctrl+D 선택 해제   Ctrl+U 검색 초기화', 3)
             win.refresh()
             key = win.get_wch()
             if key == '\x1b':
                 return current
+            if key == '\x18' and idx < len(choices):
+                target = choices[idx]
+                remove = ask(win, '목록에서만 제거할까요? 폴더는 유지됩니다', target)
+                win.timeout(-1)
+                if remove:
+                    paths.remove(target)
+                    if target == current:
+                        current = None
+                    projects.save(current, paths)
+                    idx = 0
+                continue
             if key in (c.KEY_DOWN, c.KEY_UP):
                 idx = (idx + (1 if key == c.KEY_DOWN else -1)) % len(rows)
             elif key in ('\n', '\r', c.KEY_ENTER, '+', '\x04'):
@@ -281,11 +290,11 @@ def pick_project(win, current):
                     if not value:
                         continue
                     chosen = projects.resolve(value)
-                    if chosen not in extra:
-                        extra.insert(0, chosen)
+                    if chosen not in paths:
+                        paths.insert(0, chosen)
                 else:
                     chosen = projects.resolve(choices[idx])
-                projects.save(chosen, extra)
+                projects.save(chosen, paths)
                 return chosen
             elif key in (c.KEY_BACKSPACE, '\x7f', '\b', '\x15'):
                 query = '' if key == '\x15' else query[:-1]
