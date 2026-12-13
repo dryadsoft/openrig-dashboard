@@ -66,7 +66,7 @@ class Projects(unittest.TestCase):
         d.projects.save(path, [])
         self.assertEqual(d.projects.load(), (None, []))
         with patch.object(d.Path, 'iterdir', side_effect=AssertionError('unexpected scan')):
-            self.assertIsNone(self.pick(['\n', '\x1b', '\x1b']))
+            self.assertIsNone(self.pick(['\x1b']))
 
     def test_unregister(self):
         path = str(self.app.resolve())
@@ -96,13 +96,31 @@ class Projects(unittest.TestCase):
         self.assertIsNone(self.pick(['\x04'], path))
         self.assertEqual(d.projects.load(), (None, [path]))
 
+    def test_folder_navigation(self):
+        base = self.root/'Documents/workspace'
+        app = base/'factory'/'apps'/'한글 앱'
+        app.mkdir(parents=True)
+        (base/'file.txt').touch()
+        with patch.object(d.Path, 'home', return_value=self.root):
+            keys = ['+', d.c.KEY_DOWN, '\n', d.c.KEY_DOWN, d.c.KEY_RIGHT,
+                    d.c.KEY_LEFT, '\n', '한', ' ']
+            self.assertEqual(self.pick(keys), str(app.resolve()))
+            self.assertEqual(d.projects.load(), (str(app.resolve()), [str(app.resolve())]))
+            self.assertEqual(self.pick(['+', 'f', '\n', '\n']), str(app.parents[1].resolve()))
+
+    def test_browser_cancel_and_no_match(self):
+        with patch.object(d.Path, 'home', return_value=self.root):
+            self.assertIsNone(self.pick(list('+missing\n \x1b\x1b')))
+            self.assertEqual(d.projects.load(), (None, []))
+            self.assertEqual(self.pick(['+', '\n']), str(self.root.resolve()))
+
     def test_manual(self):
         path = str(self.root.resolve())
         for _ in range(2):
-            self.assertEqual(self.pick(list('+'+path+'\n')), path)
+            self.assertEqual(self.pick(list('+\x0c'+path+'\n')), path)
         self.assertEqual(d.projects.load(), (path, [path]))
         with self.assertRaises(p.Notice):
-            self.pick(list('+relative\n'), path)
+            self.pick(list('+\x0crelative\n'), path)
         self.assertEqual(d.projects.load(), (path, [path]))
 
     def test_request(self):

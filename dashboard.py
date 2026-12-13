@@ -238,6 +238,79 @@ def ask(win,title,body=None,detail=False):
             elif isinstance(key,str) and key.isprintable() and len(text)<2000: text+=key
     finally: win.timeout(250)
 
+def browse_folder(win):
+    folder = Path.home() / 'Documents/workspace'
+    if not folder.is_dir():
+        folder = Path.home()
+    query = ''
+    idx = 0
+    history = []
+    error = ''
+    refresh = True
+    while True:
+        if refresh:
+            try:
+                folders = sorted((p for p in folder.iterdir()
+                                  if not p.name.startswith('.') and p.is_dir()),
+                                 key=lambda p: p.name.casefold())
+                error = ''
+            except OSError:
+                folders = []
+                error = '폴더를 읽을 수 없습니다 · ← 상위 폴더'
+            refresh = False
+        matches = [p for p in folders if query.casefold() in p.name.casefold()]
+        rows = ([folder] if not query else []) + matches
+        idx = max(0, min(idx, len(rows)-1))
+        h, w = win.getmaxyx()
+        size = max(1, h-8)
+        start = max(0, min(idx-size//2, len(rows)-size))
+        win.erase()
+        put(win, 0, 1, '프로젝트 폴더 선택', 1, True)
+        put(win, 1, 1, str(folder), 2)
+        put(win, 2, 1, '검색  '+query+'▏', 3)
+        for i, path in enumerate(rows[start:start+size], start):
+            label = '[현재 폴더 등록]' if path == folder else path.name+'/'
+            put(win, 4+i-start, 1, ('› ' if i == idx else '  ')+label, 5 if i == idx else 0)
+        hint = str(rows[idx]) if rows else ''
+        if not matches:
+            hint = '검색 결과 없음' if query else '하위 폴더 없음 · Enter로 현재 폴더 등록'
+        put(win, h-3, 1, error or hint, 4 if error else 3)
+        action = '등록' if rows and rows[idx] == folder else '열기'
+        put(win, h-2, 1, f'↑↓ 이동   Enter {action}   ← 상위   Space 등록', 1)
+        put(win, h-1, 1, 'Ctrl+L 경로 입력   Ctrl+U 검색 초기화   Esc 취소', 3)
+        win.refresh()
+        key = win.get_wch()
+        if key == '\x1b':
+            return None
+        if key == '\x0c':
+            value = ask(win, '프로젝트 폴더 · 절대 경로 또는 ~/ 경로')
+            win.timeout(-1)
+            if value:
+                return projects.resolve(value)
+        elif rows and key in (c.KEY_DOWN, c.KEY_UP):
+            idx = (idx + (1 if key == c.KEY_DOWN else -1)) % len(rows)
+        elif key == c.KEY_LEFT:
+            if history:
+                folder, query, idx = history.pop()
+            else:
+                folder, query, idx = folder.parent, '', 0
+            refresh = True
+        elif key in ('\n', '\r', c.KEY_ENTER, c.KEY_RIGHT, ' '):
+            if not rows or error or (rows[idx] == folder and key == c.KEY_RIGHT):
+                continue
+            if key == ' ' or rows[idx] == folder:
+                return projects.resolve(str(rows[idx]))
+            history.append((folder, query, idx))
+            folder, query, idx = rows[idx], '', 0
+            refresh = True
+        elif key in (c.KEY_BACKSPACE, '\x7f', '\b', '\x15'):
+            query = '' if key == '\x15' else query[:-1]
+            idx = 0
+        elif isinstance(key, str) and key.isprintable():
+            query += key
+            idx = 0
+
+
 def pick_project(win, current):
     root = Path.home() / 'Documents/workspace'
     _, paths = projects.load()
@@ -285,11 +358,9 @@ def pick_project(win, current):
                 if key == '\x04' or (key != '+' and idx == len(choices)+1):
                     chosen = None
                 elif key == '+' or idx == len(choices):
-                    value = ask(win, '프로젝트 폴더 · 절대 경로 또는 ~/ 경로')
-                    win.timeout(-1)
-                    if not value:
+                    chosen = browse_folder(win)
+                    if chosen is None:
                         continue
-                    chosen = projects.resolve(value)
                     if chosen not in paths:
                         paths.insert(0, chosen)
                 else:

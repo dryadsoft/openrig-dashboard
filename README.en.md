@@ -6,7 +6,7 @@
 
 # OpenRig Dashboard
 
-**Linux & macOS** · Herdr TUI · v2.2.0
+**Linux & macOS** · Herdr TUI · v2.3.0
 
 Open a popup in Herdr to inspect local OpenRig teams, check the queue, assign work to a Lead, and wake idle workers. Each installation manages the computer it runs on. No SSH connection or central server is required. The dashboard interface is in Korean.
 
@@ -110,7 +110,7 @@ herdr plugin action invoke local.openrig.open
 
 ## Select a project
 
-1. Press `P`, then `+`. Enter an absolute path or a path starting with `~/` and press Enter to register and select it. Only manually added folders appear. Previously discovered repositories are not imported.
+1. Press `P`, then `+` to browse folders. Start in `~/Documents/workspace` or your home directory if it is missing. Type to filter, use ↑ ↓ to move, Enter or → to open a folder, and ← to go up. Press Space to register the highlighted folder or choose the first row inside it to register the current folder. Ctrl+L accepts an absolute or `~/` path. Only registered folders appear in the project list.
 2. Type to filter, then use ↑ ↓ and Enter. Ctrl+U clears the filter and Ctrl+D clears the selection. Press Ctrl+X and confirm with Y to remove an entry from the list. The folder stays on disk. Esc returns to the dashboard.
 3. Press `Q` in the seat view, type the task, then press Enter to review the destination, absolute path and request. Confirm with Y. If the directory disappears, select again. Clearing the selection sends only the original request.
 
