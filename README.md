@@ -4,7 +4,33 @@ Linux와 macOS용 로컬 Herdr 터미널 플러그인. 각 컴퓨터의 OpenRig�
 
 ## 설치
 
-Herdr TUI 0.9.5 이상과 OpenRig CLI(0.7.30 기준), Python 3.9 이상(curses 포함), tmux가 필요하다. 먼저 로컬 Herdr와 OpenRig를 실행한다. 압축을 푼 폴더의 터미널에서 실행한다.
+Herdr TUI 0.9.5 이상과 OpenRig CLI(0.7.30 기준), Python 3.9 이상(curses 포함), tmux가 필요하다. 먼저 로컬 Herdr와 OpenRig를 실행한다. 터미널에서 herdr, rig, tmux, python3 명령을 사용할 수 있어야 한다.
+
+### GitHub에서 설치
+
+공개 저장소이므로 GitHub 로그인 없이 설치할 수 있다. 각 기기의 로컬 Herdr에서 실행한다.
+
+    herdr plugin install dryadsoft/openrig-dashboard
+    herdr plugin action invoke local.openrig.open
+
+GitHub에서 설치한 버전은 다음 명령으로 업데이트한다.
+
+    herdr plugin update local.openrig
+
+기존 로컬 설치를 전환할 때는 먼저 herdr plugin list에서 설치 경로를 기록하고 herdr plugin unlink local.openrig을 실행한다. 설치에 실패하면 herdr plugin link <기존경로> --enabled 로 되돌릴 수 있다.
+
+단축키를 원하면 Herdr config.toml에 다음 블록을 한 번만 추가하고 herdr config check와 herdr server reload-config를 실행한다. prefix+d를 다른 기능이 사용하고 있으면 다른 키로 지정한다.
+
+```toml
+[[keys.command]]
+key = "prefix+d"
+type = "plugin_action"
+command = "local.openrig.open"
+```
+
+### 로컬 설치
+
+GitHub 플러그인 설치 대신 다운로드한 소스로 설치할 때는 압축을 푼 폴더에서 실행한다. 이 방법은 단축키를 함께 설정하고 로컬 파일을 연결한다.
 
     sh install.sh
 
@@ -49,6 +75,7 @@ Herdr config.toml의 local.openrig.open 단축키 블록만 제거하고 다음 
 
     herdr config check
     herdr server reload-config
-    herdr plugin unlink local.openrig
 
-설치 파일과 백업은 남는다. 독립적인 OpenRig 서비스에는 영향이 없다.
+GitHub로 설치했다면 `herdr plugin uninstall local.openrig`, 로컬 연결이라면 `herdr plugin unlink local.openrig`을 실행한다.
+
+로컬 설치 파일과 백업은 남는다. 독립적인 OpenRig 서비스에는 영향이 없다.
