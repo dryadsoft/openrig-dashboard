@@ -202,8 +202,83 @@ def put(win,y,x,s,color=0,bold=False):
         try: win.addstr(y,x,clip(s,w-x-1),c.color_pair(color)|(c.A_BOLD if bold else 0))
         except c.error: pass
 
+def input_lines(text, columns):
+    # Keep a margin for the terminal's composition cursor at the right edge.
+    lines = []
+    start = used = 0
+    for i, ch in enumerate(text):
+        cells = width(ch)
+        if used + cells > columns:
+            lines.append(text[start:i])
+            start, used = i, 0
+        used += cells
+    lines.append(text[start:])
+    return lines
+
+
+def read_line(win, title):
+    text = ''
+    geometry = None
+    previous = []
+    old_cursor = None
+    win.timeout(-1)
+    try:
+        try:
+            old_cursor = c.curs_set(1)
+        except c.error:
+            pass
+        while True:
+            h, w = win.getmaxyx()
+            if geometry != (h, w):
+                geometry = (h, w)
+                previous = []
+                win.erase()
+                put(win, 1, 2, title, 1, True)
+                put(win, h-2, 2, 'Enter  검토   Ctrl+U  지우기   Esc  취소', 4)
+            if h >= 7 and w >= 10:
+                lines = input_lines(text, w-5)[-max(1, h-6):]
+                # Keep the real terminal cursor at the edit point, including
+                # when the input method sends a key with no committed text.
+                for i in range(max(len(lines), len(previous))):
+                    line = lines[i] if i < len(lines) else ''
+                    old = previous[i] if i < len(previous) else ''
+                    if line != old:
+                        win.move(3+i, 2)
+                        win.clrtoeol()
+                        if line:
+                            put(win, 3+i, 2, line)
+                previous = lines
+                win.move(2+len(lines), 2+sum(width(ch) for ch in lines[-1]))
+            win.refresh()
+            key = win.get_wch()
+            if key == c.KEY_RESIZE:
+                geometry = None
+            elif key == '\x1b':
+                return ''
+            elif key in ('\n', '\r', c.KEY_ENTER):
+                return text.strip()
+            elif key in (c.KEY_BACKSPACE, '\x7f', '\b'):
+                text = text[:-1]
+            elif key == '\x15':
+                text = ''
+            elif isinstance(key, str) and key.isprintable():
+                # Compose conjoining Hangul jamo without rewriting unrelated
+                # parts of a task, such as a literal file name.
+                if '\u1161' <= key <= '\u1175' or '\u11a8' <= key <= '\u11c2':
+                    candidate = text[:-1] + unicodedata.normalize('NFC', text[-1:] + key)
+                else:
+                    candidate = text + key
+                if len(candidate) <= 2000:
+                    text = candidate
+    finally:
+        if old_cursor is not None:
+            c.curs_set(old_cursor)
+        win.timeout(250)
+
+
 def ask(win,title,body=None,detail=False):
-    text=''
+    if body is None:
+        return read_line(win, title)
     page=0
     win.timeout(-1)
     try:
@@ -211,31 +286,25 @@ def ask(win,title,body=None,detail=False):
             h,w=win.getmaxyx()
             win.erase()
             put(win,1,2,title,1,True)
-            lines=wrap(text+'▏',w-5) if body is None else [
+            lines=[
                 part for line in body.split('\n') for part in (wrap(line,w-5) or [''])]
             size=max(1,h-6)
             pages=max(1,(len(lines)+size-1)//size)
             page=min(page,pages-1)
-            visible=lines[page*size:(page+1)*size] if body is not None else lines[-size:]
+            visible=lines[page*size:(page+1)*size]
             for i,line in enumerate(visible): put(win,3+i,2,line)
-            if pages>1 and body is not None: put(win,h-3,2,f'← →  {page+1}/{pages}',3)
-            put(win,h-2,2,'아무 키나 눌러 돌아가기' if detail else ('Enter  검토   Esc  취소' if body is None else 'Y  확인   그 외  취소'),4)
+            if pages>1: put(win,h-3,2,f'← →  {page+1}/{pages}',3)
+            put(win,h-2,2,'아무 키나 눌러 돌아가기' if detail else 'Y  확인   그 외  취소',4)
             win.refresh()
             key=win.get_wch()
             if key==c.KEY_RESIZE: continue
-            if body is not None:
-                if key==c.KEY_RIGHT:
-                    page=min(pages-1,page+1)
-                    continue
-                if key==c.KEY_LEFT:
-                    page=max(0,page-1)
-                    continue
-                return key in ('Y','y')
-            if key=='\x1b': return ''
-            if key in ('\n','\r',c.KEY_ENTER): return text.strip()
-            if key in (c.KEY_BACKSPACE,'\x7f','\b'): text=text[:-1]
-            elif key=='\x15': text=''
-            elif isinstance(key,str) and key.isprintable() and len(text)<2000: text+=key
+            if key==c.KEY_RIGHT:
+                page=min(pages-1,page+1)
+                continue
+            if key==c.KEY_LEFT:
+                page=max(0,page-1)
+                continue
+            return key in ('Y','y')
     finally: win.timeout(250)
 
 def browse_folder(win):

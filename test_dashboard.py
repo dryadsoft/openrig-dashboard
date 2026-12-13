@@ -47,6 +47,40 @@ class Tests(unittest.TestCase):
             self.assertEqual(d.snapshot(),({},[],{}))
             self.assertFalse(d.keys)
 
+class TaskInput(unittest.TestCase):
+    def edit(self, sequence, columns=80):
+        from unittest.mock import Mock, call
+        win = Mock()
+        win.getmaxyx.return_value = (15, columns)
+        win.get_wch.side_effect = sequence
+        with patch.object(d, 'put'), patch.object(d.c, 'curs_set', return_value=0) as cursor:
+            result = d.ask(win, '작업 입력')
+        self.assertEqual(cursor.call_args_list, [call(1), call(0)])
+        win.timeout.assert_called_with(250)
+        return result, win
+
+    def test_korean_cursor(self):
+        result, win = self.edit(list('한글 ABC\n'))
+        self.assertEqual(result, '한글 ABC')
+        win.move.assert_called_with(3, 10)
+        win.erase.assert_called_once()
+
+    def test_composition_and_backspace(self):
+        result, win = self.edit(list('지우기\x15한글!\x7f 수정\n'))
+        self.assertEqual(result, '한글 수정')
+        win.move.assert_called_with(3, 11)
+
+    def test_wrap_and_resize(self):
+        result, win = self.edit(['한','글','a',d.c.KEY_RESIZE,'끝','\n'], 10)
+        self.assertEqual(result, '한글a끝')
+        win.move.assert_called_with(4, 4)
+        self.assertEqual(win.erase.call_count, 2)
+
+    def test_cancel(self):
+        result, _ = self.edit(list('취소\x1b'))
+        self.assertEqual(result, '')
+
+
 class Projects(unittest.TestCase):
     def setUp(self):
         from tempfile import TemporaryDirectory

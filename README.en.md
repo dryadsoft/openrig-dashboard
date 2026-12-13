@@ -6,7 +6,7 @@
 
 # OpenRig Dashboard
 
-**Linux & macOS** · Herdr TUI · v2.3.0
+**Linux & macOS** · Herdr TUI · v2.3.1
 
 Open a popup in Herdr to inspect local OpenRig teams, check the queue, assign work to a Lead, and wake idle workers. Each installation manages the computer it runs on. No SSH connection or central server is required. The dashboard interface is in Korean.
 

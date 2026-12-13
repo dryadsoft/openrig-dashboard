@@ -6,7 +6,7 @@
 
 # OpenRig Dashboard
 
-**Linux 및 Mac 지원** · Herdr TUI · v2.3.0
+**Linux 및 Mac 지원** · Herdr TUI · v2.3.1
 
 Herdr에서 로컬 OpenRig 팀의 상태와 작업 큐를 확인하고, Lead에게 작업을 맡기거나 팀원을 호출할 수 있는 팝업입니다. 새 워크스페이스를 만들지 않습니다.
 
