@@ -145,7 +145,6 @@ def assign(k,body,job_id):
                        stderr=subprocess.DEVNULL,check=True,timeout=25)
     except subprocess.SubprocessError:
         raise Notice('등록 미확인 · 재전송 전 큐 확인 '+job_id)
-    return '등록 완료  '+job_id
 
 def attach(k):
     if not running(verified(k)): raise Notice('먼저 W로 호출하세요')
@@ -594,7 +593,8 @@ def main(win):
                     request=projects.task(project,body)
                     if ask(win,'작업 배정  →  '+address(lead),request):
                         projects.task(project,body)  # Recheck the folder after the review dialog.
-                        msg=assign(lead,request,'dashboard-'+uuid.uuid4().hex[:16])
+                        assign(lead,request,'dashboard-'+uuid.uuid4().hex[:16])
+                        return
             elif enter:
                 attach(k)
                 win.clear()

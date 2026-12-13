@@ -102,7 +102,7 @@ herdr plugin action invoke local.openrig.open
 | `W` | Wake a seat with a valid restore plan |
 | `S` | Stop an idle, unattached worker after confirmation |
 | `P` | Find, select or add a project |
-| `Q` | Draft a task for the Lead, review with Enter, submit with Y |
+| `Q` | Draft a task for the Lead, review with Enter, submit with Y. The popup closes on success. |
 | ← → | Page through a long confirmation |
 | `Tab` | Toggle seats and active jobs |
 | `R` | Refresh now |

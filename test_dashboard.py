@@ -1,5 +1,5 @@
 import unittest, os
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import dashboard as d
 import localrig as p
 
@@ -37,6 +37,23 @@ class Tests(unittest.TestCase):
             self.assertEqual(call.call_args.kwargs['input'],'시장 조사 $(echo test)')
             with self.assertRaises(d.Notice): d.assign(d.keys[1],'bad','test')
             self.assertEqual(call.call_count,1)
+
+    def test_assignment_popup(self):
+        for confirm,error,reads in [('y',None,4), ('n',None,5), ('Y',p.Notice('등록 미확인'),5)]:
+            with self.subTest(confirm=confirm,error=error):
+                win=Mock()
+                win.getmaxyx.return_value=(24,80)
+                win.get_wch.side_effect=['q','일','\n',confirm,'x']
+                with patch.dict(os.environ,{'OPENRIG_DASHBOARD_SMOKE':'0'}), \
+                     patch.object(d,'c'), patch.object(d,'put'), patch.object(d,'draw') as draw, \
+                     patch.object(d.projects,'load',return_value=(None,[])), \
+                     patch.object(d,'snapshot',return_value=(self.rows,[],{})), \
+                     patch.object(d,'assign',side_effect=error) as assign:
+                    d.main(win)
+                self.assertEqual(win.get_wch.call_count,reads)
+                self.assertEqual(assign.call_count,0 if confirm=='n' else 1)
+                if error:
+                    self.assertEqual(draw.call_args.args[-2],str(error))
 
     def test_busy(self):
         with patch.object(d,'verified',return_value={'lifecycleState':'running','sessionStatus':'running','startupStatus':'ready','activity':'working'}):
