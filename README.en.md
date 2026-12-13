@@ -6,7 +6,7 @@
 
 # OpenRig Dashboard
 
-**Linux & macOS** · Herdr TUI · v2.0.0
+**Linux & macOS** · Herdr TUI · v2.1.0
 
 Open a popup in Herdr to inspect local OpenRig teams, check the queue, assign work to a Lead, and wake idle workers. Each installation manages the computer it runs on. No SSH connection or central server is required. The dashboard interface is in Korean.
 
@@ -101,11 +101,20 @@ herdr plugin action invoke local.openrig.open
 | `Ctrl+]` | Detach and return to the popup |
 | `W` | Wake a seat with a valid restore plan |
 | `S` | Stop an idle, unattached worker after confirmation |
+| `P` | Find, select or add a project |
 | `Q` | Draft a task for the Lead, review with Enter, submit with Y |
 | ← → | Page through a long confirmation |
 | `Tab` | Toggle seats and active jobs |
 | `R` | Refresh now |
 | `Esc` or `X` | Close the popup from the main screen |
+
+## Select a project
+
+1. Press `P`, type a name to filter, then use ↑ ↓ and Enter. Dashboard searches up to three levels below `~/Documents/workspace` for Git repositories. It also lists their `apps/` children with Git metadata or a package.json file.
+2. Press `+` to add an absolute path or a path starting with `~/`. Esc cancels, Ctrl+U clears the filter, and Ctrl+D clears the selection.
+3. Press `Q` in the seat view, type the task, then press Enter to review the destination, absolute path and request. Confirm with Y. If the directory disappears, select again. Clearing the selection sends only the original request.
+
+The last selection and custom paths are saved locally in `~/.config/openrig-dashboard/projects.json` and shared across teams on this machine. The path travels in the task body. The Lead keeps its working directory.
 
 ## Local behavior
 

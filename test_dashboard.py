@@ -47,4 +47,69 @@ class Tests(unittest.TestCase):
             self.assertEqual(d.snapshot(),({},[],{}))
             self.assertFalse(d.keys)
 
+class Projects(unittest.TestCase):
+    def setUp(self):
+        from tempfile import TemporaryDirectory
+        self.temp = TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = d.Path(self.temp.name)
+        cfg = patch.object(p, 'CONFIG', self.root/'settings')
+        cfg.start()
+        self.addCleanup(cfg.stop)
+        self.app = self.root/'group'/'factory'/'apps'/'한글 app'
+        self.app.mkdir(parents=True)
+        (self.app/'.git').touch()
+        (self.app.parents[1]/'.git').mkdir()
+
+    def test_discover(self):
+        (self.root/'link').symlink_to(self.root)
+        (self.root/'node_modules'/'hidden'/'.git').mkdir(parents=True)
+        (self.app.parent/'other').mkdir()
+        (self.app.parent/'other'/'package.json').touch()
+        self.assertEqual(d.projects.discover(self.root), list(map(str, [
+            self.app.parents[1], self.app.parent/'other', self.app])))
+
+    def pick(self, sequence, current=None):
+        from unittest.mock import Mock
+        win = Mock()
+        win.getmaxyx.return_value = (15, 80)
+        win.get_wch.side_effect = sequence
+        with patch.object(d, 'put'), patch.object(d.projects, 'discover', return_value=[str(self.app)]):
+            return d.pick_project(win, current)
+
+    def test_select_and_clear(self):
+        self.assertEqual(d.projects.load(), (None, []))
+        path = self.pick(list('APP\n'))
+        self.assertEqual(d.projects.load(), (path, []))
+        self.assertEqual(self.pick(['\x1b'], path), path)
+        self.assertIsNone(self.pick(['\x04'], path))
+        self.assertEqual(d.projects.load(), (None, []))
+
+    def test_manual(self):
+        path = str(self.root.resolve())
+        self.assertEqual(self.pick(list('+'+path+'\n')), path)
+        self.assertEqual(d.projects.load(), (path, [path]))
+        with self.assertRaises(p.Notice):
+            self.pick(list('+relative\n'), path)
+        self.assertEqual(d.projects.load(), (path, [path]))
+
+    def test_request(self):
+        path = str(self.app.resolve())
+        body = '조사 $(echo test)'
+        self.assertEqual(d.projects.task(None, body), body)
+        self.assertEqual(d.projects.task(path, body), f'프로젝트 경로: {path}\n작업 요청: {body}')
+        self.app.rename(self.app.parent/'moved')
+        with self.assertRaises(p.Notice):
+            d.projects.task(path, body)
+        self.app.symlink_to(self.root)
+        with self.assertRaises(p.Notice):
+            d.projects.task(path, body)
+
+    def test_corrupt(self):
+        p.CONFIG.mkdir()
+        for value in ['{', '{"selected":"relative"}', '{"extra":[1]}']:
+            (p.CONFIG/'projects.json').write_text(value)
+            with self.assertRaises(p.Notice):
+                d.projects.load()
+
 if __name__=='__main__': unittest.main()

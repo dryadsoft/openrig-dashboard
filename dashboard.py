@@ -5,6 +5,7 @@ import fcntl, json, os, pty, getpass, select, signal, subprocess, sys
 import termios, time, tty, unicodedata, uuid
 from pathlib import Path
 
+import projects
 import localrig as policy
 from localrig import RIG, Notice
 
@@ -210,7 +211,8 @@ def ask(win,title,body=None,detail=False):
             h,w=win.getmaxyx()
             win.erase()
             put(win,1,2,title,1,True)
-            lines=wrap((text+'▏') if body is None else body,w-5)
+            lines=wrap(text+'▏',w-5) if body is None else [
+                part for line in body.split('\n') for part in (wrap(line,w-5) or [''])]
             size=max(1,h-6)
             pages=max(1,(len(lines)+size-1)//size)
             page=min(page,pages-1)
@@ -236,7 +238,66 @@ def ask(win,title,body=None,detail=False):
             elif isinstance(key,str) and key.isprintable() and len(text)<2000: text+=key
     finally: win.timeout(250)
 
-def draw(win,data,idx,queue_mode,pos,msg):
+def pick_project(win, current):
+    root = Path.home() / 'Documents/workspace'
+    try:
+        _, extra = projects.load()
+    except Notice:
+        extra = []
+    paths = list(dict.fromkeys(([current] if current else []) + extra + projects.discover(root)))
+    query = ''
+    idx = 0
+    win.timeout(-1)
+    try:
+        while True:
+            choices = [p for p in paths if query.casefold() in p.casefold()]
+            rows = choices + ['+ 직접 경로 입력', '프로젝트 선택 해제']
+            h, w = win.getmaxyx()
+            size = max(1, h-7)
+            start = max(0, min(idx-size//2, len(rows)-size))
+            win.erase()
+            put(win, 0, 1, f'프로젝트 선택   {idx+1}/{len(rows)}', 1, True)
+            put(win, 1, 1, '검색  '+query+'▏', 2)
+            for y, path in enumerate(rows[start:start+size], 3):
+                active = y-3+start == idx
+                label = path[len(str(root))+1:] if path.startswith(str(root)+'/') else path
+                put(win, y, 1, ('› ' if active else '  ')+label, 5 if active else 0)
+            if idx < len(choices):
+                put(win, h-3, 1, choices[idx], 3)
+            put(win, h-2, 1, '↑↓ 이동   Enter 선택   + 경로 입력   Esc 취소', 1)
+            put(win, h-1, 1, '이름으로 검색   Ctrl+U 검색 지우기   Ctrl+D 선택 해제', 3)
+            win.refresh()
+            key = win.get_wch()
+            if key == '\x1b':
+                return current
+            if key in (c.KEY_DOWN, c.KEY_UP):
+                idx = (idx + (1 if key == c.KEY_DOWN else -1)) % len(rows)
+            elif key in ('\n', '\r', c.KEY_ENTER, '+', '\x04'):
+                if key == '\x04' or (key != '+' and idx == len(choices)+1):
+                    chosen = None
+                elif key == '+' or idx == len(choices):
+                    value = ask(win, '프로젝트 폴더 · 절대 경로 또는 ~/ 경로')
+                    win.timeout(-1)
+                    if not value:
+                        continue
+                    chosen = projects.resolve(value)
+                    if chosen not in extra:
+                        extra.insert(0, chosen)
+                else:
+                    chosen = projects.resolve(choices[idx])
+                projects.save(chosen, extra)
+                return chosen
+            elif key in (c.KEY_BACKSPACE, '\x7f', '\b', '\x15'):
+                query = '' if key == '\x15' else query[:-1]
+                idx = 0
+            elif isinstance(key, str) and key.isprintable():
+                query += key
+                idx = 0
+    finally:
+        win.timeout(250)
+
+
+def draw(win,data,idx,queue_mode,pos,msg,project=None):
     seats,jobs,stats=data
     h,w=win.getmaxyx()
     win.erase()
@@ -251,6 +312,10 @@ def draw(win,data,idx,queue_mode,pos,msg):
         put(win,3,1,'화면을 48열 × 10행 이상으로 늘려 주세요',4)
         win.refresh()
         return
+    label=project or '미선택'
+    if project and clip(label,w-16)!=label:
+        label='…/'+Path(project).name
+    put(win,2,1,'P 프로젝트  '+label,1,True)
     if queue_mode:
         put(win,3,1,'작업 큐   /   진행 중 · 대기 · 보류',1,True)
         if not jobs: put(win,5,2,'열린 작업이 없습니다.',3)
@@ -311,6 +376,11 @@ def main(win):
     queue_mode=False
     data=None
     msg=''
+    try:
+        project,_=projects.load()
+    except Notice as exc:
+        project=None
+        msg=str(exc)
     due=0
     valid=False
     put(win,1,2,'OpenRig  ·  좌석 확인 중…',1)
@@ -328,7 +398,7 @@ def main(win):
                 valid=False
                 msg='조회 실패 · '+(str(exc) if isinstance(exc,Notice) else type(exc).__name__)
             due=time.monotonic()+5
-        if data: draw(win,data,idx,queue_mode,pos,msg)
+        if data: draw(win,data,idx,queue_mode,pos,msg,project)
         else:
             put(win,3,1,msg+'   R 재시도   X 닫기',4)
             win.refresh()
@@ -342,6 +412,14 @@ def main(win):
         if isinstance(key,str): key=key.lower()
         if key in ('x','\x1b'): return
         if key=='r': due=0
+        if key=='p':
+            try:
+                project=pick_project(win,project)
+                msg=''
+            except (Notice,OSError) as exc:
+                msg=str(exc)
+            due=0
+            continue
         if not data or not keys: continue
         if win.getmaxyx()[0]<10 or win.getmaxyx()[1]<48: continue
         if key=='\t': queue_mode=not queue_mode
@@ -361,9 +439,13 @@ def main(win):
         try:
             if key=='q':
                 lead=policy.target(k,leaders)
-                body=ask(win,'작업 입력  →  '+address(lead))
-                if body and ask(win,'작업 배정  →  '+address(lead),body):
-                    msg=assign(lead,body,'dashboard-'+uuid.uuid4().hex[:16])
+                label=Path(project).name if project else '프로젝트 미선택'
+                body=ask(win,'작업 입력  →  '+address(lead)+' · '+label)
+                if body:
+                    request=projects.task(project,body)
+                    if ask(win,'작업 배정  →  '+address(lead),request):
+                        projects.task(project,body)  # Recheck the folder after the review dialog.
+                        msg=assign(lead,request,'dashboard-'+uuid.uuid4().hex[:16])
             elif enter:
                 attach(k)
                 win.clear()

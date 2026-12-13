@@ -39,7 +39,7 @@ def main():
     conflict=re.search(r"""['"]prefix\+d['"]""",original,re.I)
     linked=False
     changed=False
-    files=['dashboard.py','localrig.py','start.sh','herdr-plugin.toml','README.md','test_dashboard.py']
+    files=['dashboard.py','projects.py','localrig.py','start.sh','herdr-plugin.toml','README.md','README.en.md','test_dashboard.py']
     try:
         dest.mkdir(mode=0o700,exist_ok=True)
         for name in files:
@@ -67,7 +67,7 @@ def main():
             cli('plugin','link',str(dest),'--enabled')
         if changed: cli('server','reload-config')
         raise
-    print('OpenRig Dashboard 2.0.0 설치 완료 · 백업',bak)
+    print('OpenRig Dashboard 2.1.0 설치 완료 · 백업',bak)
     print('실행 명령  herdr plugin action invoke local.openrig.open')
     if shortcut: print('Herdr 메뉴에서 사용 가능 · 기본 단축키는 prefix 후 소문자 d')
     else: print('prefix+d가 이미 사용 중이므로 변경하지 않았습니다.')

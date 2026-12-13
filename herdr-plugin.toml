@@ -1,6 +1,6 @@
 id = "local.openrig"
 name = "OpenRig Dashboard"
-version = "2.0.0"
+version = "2.1.0"
 min_herdr_version = "0.9.5"
 platforms = ["linux", "macos"]
 
