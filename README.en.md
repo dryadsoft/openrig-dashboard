@@ -6,7 +6,7 @@
 
 # OpenRig Dashboard
 
-**Linux & macOS** · Herdr TUI · v2.3.3
+**Linux & macOS** · Herdr TUI · v2.3.4
 
 Open a popup in Herdr to inspect local OpenRig teams, check the queue, assign work to a Lead, and wake idle workers. Each installation manages the computer it runs on. No SSH connection or central server is required. The dashboard interface is in Korean.
 
@@ -110,6 +110,8 @@ herdr plugin action invoke local.openrig.open
 | `Esc` or `X` | Close the popup from the main screen, during a refresh or while submitting a job |
 
 Press `Q` in the seat list to draft a job for the Lead. Pressing `Enter` in that list connects directly to the seat’s terminal, which receives ordinary input including `X`. To close the popup and leave the seat running, press `Esc` on its own or `Ctrl+C`. To return to the seat list, press `Ctrl+]`.
+
+Press `Enter` to review the task, then `Y` to submit it. Repeated presses of `Enter` on the review screen cannot open a seat terminal. On the review or error screen, press `N` to return to the seat list or `Esc` or `X` to close the popup. If submission is unconfirmed, press `Tab` to check the queue.
 
 ### If submission takes a while
 

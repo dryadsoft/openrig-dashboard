@@ -150,7 +150,7 @@ def assign(k,body,job_id,on_wait=None):
     try:
         policy.run(*args,body=body,timeout=25,on_wait=on_wait)
     except (OSError,subprocess.SubprocessError):
-        raise Notice('등록 미확인 · 재전송 전 큐 확인 '+job_id)
+        raise Notice('등록 미확인 · 재전송 전 큐 확인\n'+job_id)
 
 def terminal_input():
     """Handle popup shortcuts before any raw input reaches the seat."""
@@ -291,7 +291,7 @@ def input_lines(text, columns):
     return lines
 
 
-def read_line(win, title):
+def read_line(win, title, *, require_text=False):
     text = ''
     geometry = None
     previous = []
@@ -331,7 +331,8 @@ def read_line(win, title):
             elif key == '\x1b':
                 return ''
             elif key in ('\n', '\r', c.KEY_ENTER):
-                return text.strip()
+                if text.strip() or not require_text:
+                    return text.strip()
             elif key in (c.KEY_BACKSPACE, '\x7f', '\b'):
                 text = text[:-1]
             elif key == '\x15':
@@ -351,9 +352,15 @@ def read_line(win, title):
         win.timeout(250)
 
 
-def ask(win,title,body=None,detail=False):
+def ask(win,title,body=None,*,mode='confirm'):
     if body is None:
-        return read_line(win, title)
+        return read_line(win, title, require_text=mode=='assignment')
+    hint = {
+        'confirm': 'Y  확인   그 외  취소',
+        'detail': '아무 키나 눌러 돌아가기',
+        'assignment': 'Y 등록   N 목록   Esc / X 닫기',
+        'assignment_error': 'Tab 작업 큐   N 목록   Esc / X 닫기',
+    }[mode]
     page=0
     win.timeout(-1)
     try:
@@ -369,7 +376,7 @@ def ask(win,title,body=None,detail=False):
             visible=lines[page*size:(page+1)*size]
             for i,line in enumerate(visible): put(win,3+i,2,line)
             if pages>1: put(win,h-3,2,f'← →  {page+1}/{pages}',3)
-            put(win,h-2,2,'아무 키나 눌러 돌아가기' if detail else 'Y  확인   그 외  취소',4)
+            put(win,h-2,2,hint,4)
             win.refresh()
             key=win.get_wch()
             if key==c.KEY_RESIZE: continue
@@ -378,6 +385,13 @@ def ask(win,title,body=None,detail=False):
                 continue
             if key==c.KEY_LEFT:
                 page=max(0,page-1)
+                continue
+            if mode in ('assignment', 'assignment_error'):
+                # Extra line endings from the task must never reach seat Enter.
+                if key in ('\x1b', '\x03', 'x', 'X'): raise CloseDashboard
+                if key in ('n', 'N'): return False
+                if mode=='assignment' and key in ('y', 'Y'): return True
+                if mode=='assignment_error' and key=='\t': return True
                 continue
             return key in ('Y','y')
     finally: win.timeout(250)
@@ -666,18 +680,19 @@ def main(win):
         if queue_mode:
             if enter and data[1]:
                 q=data[1][pos]
-                ask(win,q['qitemId'],str(q.get('displayText') or q.get('summary') or q['state']),True)
+                ask(win,q['qitemId'],str(q.get('displayText') or q.get('summary') or q['state']),mode='detail')
             continue
         if not valid or not (enter or key in ('w','s','q')): continue
         k=keys[idx]
         try:
             if key=='q':
+                msg=''
                 lead=policy.target(k,leaders)
                 label=Path(project).name if project else '프로젝트 미선택'
-                body=ask(win,'작업 입력  →  '+address(lead)+' · '+label)
+                body=ask(win,'작업 입력  →  '+address(lead)+' · '+label,mode='assignment')
                 if body:
                     request=projects.task(project,body)
-                    if ask(win,'작업 배정  →  '+address(lead),request):
+                    if ask(win,'작업 배정  →  '+address(lead),request,mode='assignment'):
                         projects.task(project,body)  # Recheck the folder after the review dialog.
                         job_id='dashboard-'+uuid.uuid4().hex[:16]
                         with win.responsive_wait(job_id) as poll:
@@ -701,8 +716,12 @@ def main(win):
         except CloseDashboard: return
         except Notice as exc: msg=str(exc)
         except Exception as exc: msg='실행 결과 확인 필요 · '+type(exc).__name__
-        # Show cancellation or failure immediately, even if refresh is slow.
         if key=='q':
+            if msg:
+                try:
+                    queue_mode=ask(win,'작업 배정 확인 필요',msg,mode='assignment_error')
+                except CloseDashboard:
+                    return
             draw(win,data,idx,queue_mode,pos,msg,project)
         due=0
 

@@ -45,7 +45,7 @@ class Tests(unittest.TestCase):
                 win.getmaxyx.return_value=(24,80)
                 win.get_wch.side_effect=['q','일','\n',confirm,'x']
                 with patch.dict(os.environ,{'OPENRIG_DASHBOARD_SMOKE':'0'}), \
-                     patch.object(d,'c'), patch.object(d,'put'), patch.object(d,'draw') as draw, \
+                     patch.object(d,'c'), patch.object(d,'put') as put, patch.object(d,'draw'), \
                      patch.object(d.projects,'load',return_value=(None,[])), \
                      patch.object(d,'snapshot',return_value=(self.rows,[],{})), \
                      patch.object(d,'attach') as attach, \
@@ -55,7 +55,35 @@ class Tests(unittest.TestCase):
                 self.assertEqual(win.get_wch.call_count,reads)
                 self.assertEqual(assign.call_count,0 if confirm=='n' else 1)
                 if error:
-                    self.assertEqual(draw.call_args.args[-2],str(error))
+                    self.assertIn(str(error), [a.args[3] for a in put.call_args_list])
+
+    def test_enter_in_task_flow_never_attaches_to_seat(self):
+        error = p.Notice('등록 미확인 · dashboard-test')
+        for sequence, failure, submissions, queue in [
+            ('q\r\n\n한글\n\n\ny', None, 1, False),
+            ('Q작업\r\n\r\x1b', None, 0, False),
+            ('q작업\ny\n\ny\x1b', error, 1, False),
+            ('q작업\ny\n\t', error, 1, True),
+        ]:
+            with self.subTest(sequence=sequence):
+                win = Mock()
+                win.getmaxyx.return_value = (20, 50)
+                win.get_wch.side_effect = list(sequence + 'x')
+                with patch.dict(os.environ, {'OPENRIG_DASHBOARD_SMOKE':'0'}), \
+                     patch.object(d, 'c'), patch.object(d, 'put') as put, \
+                     patch.object(d, 'draw') as draw, patch.object(d, 'attach') as attach, \
+                     patch.object(d.projects, 'load', return_value=(None, [])), \
+                     patch.object(d, 'snapshot', return_value=(self.rows, [], {})), \
+                     patch.object(d, 'assign', side_effect=failure) as assign:
+                    d.main(win)
+                attach.assert_not_called()
+                self.assertEqual(assign.call_count, submissions)
+                self.assertEqual(draw.call_args.args[3], queue)
+                self.assertEqual(win.get_wch.call_count, len(sequence) + int(queue))
+                if failure:
+                    self.assertIn(str(failure), [a.args[3] for a in put.call_args_list])
+                elif submissions:
+                    self.assertEqual(assign.call_args.args[:2], (d.keys[0], '한글'))
 
     def test_close_during_assignment(self):
         for close in ('x', 'X', '\x1b', '\x03'):
