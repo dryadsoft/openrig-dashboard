@@ -3,6 +3,8 @@
 import curses as c
 import fcntl, json, os, pty, getpass, select, signal, subprocess, sys
 import termios, time, tty, unicodedata, uuid
+from collections import deque
+from contextlib import contextmanager
 from pathlib import Path
 
 import projects
@@ -33,14 +35,14 @@ def state(r):
     return '확인 중',4
 
 previous = {}
-def resources():
+def resources(on_wait=None):
     # Follow descendants of each tmux pane, counting shared pages proportionally.
     roots = {}
-    for line in policy.run('tmux','list-panes','-a','-F','#{session_name} #{pane_pid}').splitlines():
+    for line in policy.run('tmux','list-panes','-a','-F','#{session_name} #{pane_pid}',on_wait=on_wait).splitlines():
         name,pid=line.rsplit(' ',1)
         if name in addresses: roots.setdefault(name,[]).append(int(pid))
     if sys.platform=='darwin':
-        return policy.darwin_stats(roots,policy.run('/bin/ps','-axo','pid=,ppid=,rss=,pcpu='))
+        return policy.darwin_stats(roots,policy.run('/bin/ps','-axo','pid=,ppid=,rss=,pcpu=',on_wait=on_wait))
     children,ticks = {},{}
     for file in Path('/proc').glob('[0-9]*/stat'):
         try:
@@ -74,19 +76,19 @@ def resources():
         result[name]=(round(mem/1024) if mem else None,cpu)
     return result
 
-def snapshot():
+def snapshot(on_wait=None):
     global keys,leaders,roster,addresses
-    seats=policy.fleet()
+    seats=policy.fleet(on_wait=on_wait)
     order,roles=policy.discover(seats,policy.load_roles())
     active={r['canonicalSessionName'] for r in seats.values() if r['canonicalSessionName']}
-    jobs=[q for q in policy.queue() if {q['sourceSession'],q['destinationSession']} & active]
+    jobs=[q for q in policy.queue(on_wait=on_wait) if {q['sourceSession'],q['destinationSession']} & active]
     keys,leaders,roster,addresses=order,roles,seats,active
-    try: stats=resources()
+    try: stats=resources(on_wait)
     except (OSError,ValueError,subprocess.SubprocessError): stats={}
     return seats,jobs,stats
 
-def verified(k):
-    current=policy.fleet()
+def verified(k,on_wait=None):
+    current=policy.fleet(on_wait=on_wait)
     r=current.get(k)
     if (not r or r['rigId']!=roster[k]['rigId'] or not r['canonicalSessionName']
         or r['canonicalSessionName']!=address(k) or '/' in address(k)
@@ -133,17 +135,16 @@ def change(k,wake):
         if not verified(k)['intentionallyStopped']: raise Notice('종료 결과를 확인하세요')
         return '휴면 전환 완료'
 
-def assign(k,body,job_id):
+def assign(k,body,job_id,on_wait=None):
     if k not in leaders or not body.strip(): raise Notice('Lead와 작업 내용을 확인하세요')
-    r=verified(k)
+    r=verified(k,on_wait)
     if not running(r) or r['startupStatus']!='ready': raise Notice('Lead가 준비되지 않았습니다')
     if os.getenv('OPENRIG_SESSION_NAME'): raise Notice('관리 좌석 내부에서는 배정할 수 없습니다')
     args=[RIG,'queue','create','--source',getpass.getuser()+'@external','--destination',address(k),
           '--id',job_id,'--tags','dashboard','--body','-','--json']
     try:
-        subprocess.run(args,input=body,text=True,stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL,check=True,timeout=25)
-    except subprocess.SubprocessError:
+        policy.run(*args,body=body,timeout=25,on_wait=on_wait)
+    except (OSError,subprocess.SubprocessError):
         raise Notice('등록 미확인 · 재전송 전 큐 확인 '+job_id)
 
 def attach(k):
@@ -200,6 +201,60 @@ def put(win,y,x,s,color=0,bold=False):
     if 0<=y<h and 0<=x<w-1:
         try: win.addstr(y,x,clip(s,w-x-1),c.color_pair(color)|(c.A_BOLD if bold else 0))
         except c.error: pass
+
+
+class CloseDashboard(Exception):
+    pass
+
+
+class DashboardWindow:
+    """Keep keys typed during a refresh in order, including wide characters."""
+
+    def __init__(self, win):
+        self.screen = win
+        self.pending = deque()
+
+    def __getattr__(self, name):
+        return getattr(self.screen, name)
+
+    def get_wch(self):
+        return self.pending.popleft() if self.pending else self.screen.get_wch()
+
+    def show_progress(self, job_id):
+        h, _ = self.getmaxyx()
+        self.erase()
+        put(self, 0, 1, '작업 등록 중…', 1, True)
+        put(self, 1, 1, job_id, 3)
+        put(self, 3, 1, '다시 보내기 전에 작업 큐를 확인하세요.', 4)
+        put(self, h-1, 1, 'Esc / X  창 닫기', 1, True)
+        self.refresh()
+
+    @contextmanager
+    def responsive_wait(self, job_id=None):
+        def poll():
+            # Return to the CLI deadline even during a large paste.
+            for _ in range(64):
+                try:
+                    key = self.screen.get_wch()
+                except c.error:
+                    return
+                if key in ('x', 'X', '\x1b', '\x03'):
+                    raise CloseDashboard
+                if job_id is None:
+                    self.pending.append(key)
+                elif key == c.KEY_RESIZE:
+                    self.show_progress(job_id)
+
+        self.timeout(0)
+        try:
+            if job_id is not None:
+                # Do not replay any buffered actions after submitting a task.
+                self.pending.clear()
+                self.show_progress(job_id)
+            yield poll
+        finally:
+            self.timeout(250)
+
 
 def input_lines(text, columns):
     # Keep a margin for the terminal's composition cursor at the right edge.
@@ -457,7 +512,8 @@ def draw(win,data,idx,queue_mode,pos,msg,project=None):
     total=str(mem) if mem else '—'
     put(win,1,1,f'실행 {n}/{len(seats)}    작업 {len(jobs)}    {metric} {total} MiB    {os.uname().nodename.split(".")[0]}',2)
     if h<10 or w<48:
-        put(win,3,1,'화면을 48열 × 10행 이상으로 늘려 주세요',4)
+        put(win,3,1,'48열 × 10행 이상으로 늘려 주세요',4)
+        put(win,h-1,1,'Esc / X 닫기',1)
         win.refresh()
         return
     label=project or '미선택'
@@ -515,7 +571,10 @@ def draw(win,data,idx,queue_mode,pos,msg,project=None):
     win.refresh()
 
 def main(win):
+    win = DashboardWindow(win)
     c.curs_set(0)
+    if hasattr(c, 'set_escdelay') and 'ESCDELAY' not in os.environ:
+        c.set_escdelay(150)
     c.use_default_colors()
     for i,fg in enumerate([c.COLOR_CYAN,c.COLOR_GREEN,c.COLOR_WHITE,c.COLOR_YELLOW,c.COLOR_BLACK],1):
         c.init_pair(i,fg,c.COLOR_CYAN if i==5 else -1)
@@ -531,17 +590,20 @@ def main(win):
         msg=str(exc)
     due=0
     valid=False
-    put(win,1,2,'OpenRig  ·  좌석 확인 중…',1)
+    put(win,1,2,'좌석 확인 중…   Esc / X 닫기',1)
     win.refresh()
     while True:
         if time.monotonic()>=due:
             try:
                 selected=keys[idx] if keys else None
-                data=snapshot()
+                with win.responsive_wait() as poll:
+                    data=snapshot(on_wait=poll)
                 idx=keys.index(selected) if selected in keys else 0
                 valid=True
                 if msg.startswith('조회 실패'): msg=''
                 pos=min(pos,max(0,len(data[1])-1))
+            except CloseDashboard:
+                return
             except Exception as exc:
                 valid=False
                 msg='조회 실패 · '+(str(exc) if isinstance(exc,Notice) else type(exc).__name__)
@@ -558,7 +620,7 @@ def main(win):
         try: key=win.get_wch()
         except c.error: continue
         if isinstance(key,str): key=key.lower()
-        if key in ('x','\x1b'): return
+        if key in ('x','\x1b','\x03'): return
         if key=='r': due=0
         if key=='p':
             try:
@@ -593,7 +655,9 @@ def main(win):
                     request=projects.task(project,body)
                     if ask(win,'작업 배정  →  '+address(lead),request):
                         projects.task(project,body)  # Recheck the folder after the review dialog.
-                        assign(lead,request,'dashboard-'+uuid.uuid4().hex[:16])
+                        job_id='dashboard-'+uuid.uuid4().hex[:16]
+                        with win.responsive_wait(job_id) as poll:
+                            assign(lead,request,job_id,on_wait=poll)
                         return
             elif enter:
                 attach(k)
@@ -607,8 +671,12 @@ def main(win):
                     put(win,2,2,'처리 중  ·  '+address(k),1)
                     win.refresh()
                     msg=change(k,wake)
+        except CloseDashboard: return
         except Notice as exc: msg=str(exc)
         except Exception as exc: msg='실행 결과 확인 필요 · '+type(exc).__name__
+        # Show cancellation or failure immediately, even if refresh is slow.
+        if key=='q':
+            draw(win,data,idx,queue_mode,pos,msg,project)
         due=0
 
 if __name__=='__main__':

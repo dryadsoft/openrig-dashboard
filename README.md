@@ -6,7 +6,7 @@
 
 # OpenRig Dashboard
 
-**Linux 및 Mac 지원** · Herdr TUI · v2.3.1
+**Linux 및 Mac 지원** · Herdr TUI · v2.3.2
 
 Herdr에서 로컬 OpenRig 팀의 상태와 작업 큐를 확인하고, Lead에게 작업을 맡기거나 팀원을 호출할 수 있는 팝업입니다. 새 워크스페이스를 만들지 않습니다.
 
@@ -109,7 +109,21 @@ herdr plugin action invoke local.openrig.open
 | ← → | 긴 확인 내용 페이지 이동 |
 | `Tab` | 좌석과 활성 작업 큐 전환 |
 | `R` | 바로 갱신 |
-| `Esc` 또는 `X` | 메인 화면에서 팝업 닫기 |
+| `Esc` 또는 `X` | 메인 화면, 좌석·큐 조회 중 또는 작업 등록 중에 팝업 닫기 |
+
+### 작업 등록이 오래 걸릴 때
+
+`Y`로 확정하면 작업 ID가 표시됩니다. 응답을 기다리는 중에도 `Esc` 또는 `X`로 닫을 수 있습니다. 창을 닫아도 이미 접수된 작업은 남습니다. 다시 보내기 전에 같은 컴퓨터에서 아래 명령으로 완료된 작업까지 확인하세요.
+
+```sh
+rig queue list -a -A --tag dashboard --limit 10
+```
+
+터미널이 키 입력을 받지 못하면 같은 컴퓨터와 계정으로 새 터미널이나 SSH 탭을 여세요. 기본 Herdr 세션에 열린 팝업이 대시보드인지 확인한 후 아래 명령으로 해당 팝업을 닫을 수 있습니다.
+
+```sh
+echo '{"id":"close","method":"popup.close","params":{}}' | nc -w 2 -U "$HOME/.config/herdr/herdr.sock"
+```
 
 ## 프로젝트 선택
 

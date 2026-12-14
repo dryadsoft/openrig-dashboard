@@ -55,6 +55,89 @@ class Tests(unittest.TestCase):
                 if error:
                     self.assertEqual(draw.call_args.args[-2],str(error))
 
+    def test_close_during_assignment(self):
+        for close in ('x', 'X', '\x1b', '\x03'):
+            with self.subTest(close=close):
+                win = Mock()
+                win.getmaxyx.return_value = (15, 60)
+                win.get_wch.side_effect = ['q', '일', '\n', 'y', 'y', 'q', d.c.KEY_RESIZE, close]
+                with patch.dict(os.environ, {'OPENRIG_SESSION_NAME':'', 'OPENRIG_DASHBOARD_SMOKE':'0'}), \
+                     patch.object(d, 'c', KEY_RESIZE=d.c.KEY_RESIZE, error=d.c.error), \
+                     patch.object(d, 'put') as put, patch.object(d, 'draw'), \
+                     patch.object(d.projects, 'load', return_value=(None, [])), \
+                     patch.object(d, 'snapshot', return_value=(self.rows, [], {})) as snapshot, \
+                     patch.object(d, 'verified', return_value=self.rows[d.keys[0]]), \
+                     patch.object(p.subprocess, 'Popen') as start:
+                    child = start.return_value.__enter__.return_value
+                    child.communicate.side_effect = p.subprocess.TimeoutExpired('rig', 0.1)
+                    child.poll.return_value = None
+                    d.main(win)
+                start.assert_called_once()
+                self.assertEqual(start.call_args.args[0][1:3], ('queue', 'create'))
+                self.assertEqual(child.communicate.call_args.args, ('일',))
+                child.kill.assert_called_once()
+                snapshot.assert_called_once()
+                win.timeout.assert_called_with(250)
+                lines = [a.args[3] for a in put.call_args_list]
+                self.assertEqual(lines.count('작업 등록 중…'), 2)
+                self.assertIn('Esc / X  창 닫기', lines)
+
+    def test_close_during_lead_verification_does_not_submit(self):
+        win = d.DashboardWindow(Mock())
+        win.getmaxyx.return_value = (10, 48)
+        win.screen.get_wch.return_value = 'x'
+        with patch.object(d, 'put'), patch.object(p, 'run') as run:
+            def stalled(*args, on_wait):
+                on_wait()
+            run.side_effect = stalled
+            with self.assertRaises(d.CloseDashboard), win.responsive_wait('dashboard-test') as poll:
+                d.assign(d.keys[0], '작업', 'dashboard-test', on_wait=poll)
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[1:3], ('host', 'ls'))
+
+    def test_close_during_refresh(self):
+        win = Mock()
+        win.get_wch.return_value = '\x1b'
+        with patch.object(d, 'c'), patch.object(d, 'put'), \
+             patch.object(d.projects, 'load', return_value=(None, [])), \
+             patch.object(p, 'run', side_effect=lambda *args, on_wait: on_wait()) as run:
+            d.main(win)
+        run.assert_called_once()
+        win.get_wch.assert_called_once()
+        win.timeout.assert_called_with(250)
+
+    def test_refresh_preserves_typing_and_navigation(self):
+        screen = Mock()
+        win = d.DashboardWindow(screen)
+        keys = [d.c.KEY_DOWN, 'q', '한', '글', '\n']
+        screen.get_wch.side_effect = keys + [d.c.error()]
+        with win.responsive_wait() as poll:
+            poll()
+        self.assertEqual([win.get_wch() for _ in keys], keys)
+
+    def test_wait_resumes_same_command_and_sends_body_once(self):
+        with patch.object(p.subprocess, 'Popen') as start:
+            child = start.return_value.__enter__.return_value
+            child.communicate.side_effect = [p.subprocess.TimeoutExpired('rig', 0.1),
+                                             (None, None)]
+            child.returncode = 0
+            poll = Mock()
+            p.run('rig', 'queue', 'create', body='요청', on_wait=poll)
+        start.assert_called_once()
+        poll.assert_called_once()
+        self.assertEqual([a.args for a in child.communicate.call_args_list], [('요청',), (None,)])
+        child.kill.assert_not_called()
+
+    def test_command_deadline_is_not_reset_by_polling(self):
+        with patch.object(p.subprocess, 'Popen') as start, \
+             patch.object(p.time, 'monotonic', side_effect=[0, 0, 25]):
+            child = start.return_value.__enter__.return_value
+            child.communicate.side_effect = p.subprocess.TimeoutExpired('rig', 0.1)
+            child.poll.return_value = None
+            with self.assertRaises(p.subprocess.TimeoutExpired):
+                p.run('rig', 'queue', 'create', on_wait=Mock(), timeout=25)
+        child.kill.assert_called_once()
+
     def test_busy(self):
         with patch.object(d,'verified',return_value={'lifecycleState':'running','sessionStatus':'running','startupStatus':'ready','activity':'working'}):
             with self.assertRaises(d.Notice): d.can_stop(d.keys[1])

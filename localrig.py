@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 HOME=Path.home()
@@ -13,21 +14,48 @@ ROOT=HOME/'.local/state/rig-idle'
 
 class Notice(Exception): pass
 
-def run(*args):
-    return subprocess.run(args,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
-                          text=True,timeout=95,check=True).stdout
+def run(*args, on_wait=None, body=None, timeout=95):
+    # Keep the terminal exclusively for curses. A slow CLI must not consume
+    # keystrokes or prevent the popup from closing.
+    stdout = subprocess.DEVNULL if body is not None else subprocess.PIPE
+    if on_wait is None:
+        return subprocess.run(args, input=body, stdin=None if body is not None else subprocess.DEVNULL,
+                              stdout=stdout, stderr=subprocess.DEVNULL, text=True,
+                              timeout=timeout, check=True).stdout
+    stdin = subprocess.PIPE if body is not None else subprocess.DEVNULL
+    with subprocess.Popen(args, stdin=stdin, stdout=stdout,
+                          stderr=subprocess.DEVNULL, text=True) as proc:
+        deadline = time.monotonic() + timeout
+        try:
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(args, timeout)
+                try:
+                    output, _ = proc.communicate(body, timeout=min(0.1, remaining))
+                    break
+                except subprocess.TimeoutExpired:
+                    # Resume the same child and its buffered I/O, never resubmit.
+                    body = None
+                    on_wait()
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+        if proc.returncode:
+            raise subprocess.CalledProcessError(proc.returncode, args)
+        return output
 
-def rig(*args):
-    return json.loads(run(RIG,*args,'--json'))
+def rig(*args, on_wait=None):
+    return json.loads(run(RIG,*args,'--json',on_wait=on_wait))
 
-def local_only():
-    hosts=rig('host','ls')
+def local_only(on_wait=None):
+    hosts=rig('host','ls',on_wait=on_wait)
     if not isinstance(hosts,list) or any(h.get('selected') and h.get('id')!='local' for h in hosts):
         raise Notice('원격 호스트 선택됨 · rig host select local 확인')
 
-def fleet():
-    local_only()
-    rows=rig('ps','--nodes','-A')
+def fleet(on_wait=None):
+    local_only(on_wait)
+    rows=rig('ps','--nodes','-A',on_wait=on_wait)
     if not isinstance(rows,list): raise Notice('로컬 OpenRig 응답을 확인하세요')
     result={}
     for r in rows:
@@ -60,8 +88,8 @@ def target(k,leaders):
     if not candidates: raise Notice('Lead 미확인 · leads.json에서 지정하세요')
     raise Notice('여러 Lead가 있습니다 · 대상 Lead 행에서 Q를 누르세요')
 
-def queue():
-    rows=rig('queue','list','-A','--limit','1000')
+def queue(on_wait=None):
+    rows=rig('queue','list','-A','--limit','1000',on_wait=on_wait)
     if len(rows)>=1000: raise Notice('큐 1000개 이상 · 종료 잠금')
     return [q for q in rows if not (q['sourceSession']=='daemon@kernel' and
             'roster-ready' in (q.get('tags') or []) and q['state']=='pending')]
