@@ -11,6 +11,11 @@ import projects
 import localrig as policy
 from localrig import RIG, Notice
 
+ESCAPE_DELAY_MS = 150
+
+class CloseDashboard(Exception):
+    pass
+
 keys=[]
 leaders=set()
 roster={}
@@ -147,9 +152,29 @@ def assign(k,body,job_id,on_wait=None):
     except (OSError,subprocess.SubprocessError):
         raise Notice('등록 미확인 · 재전송 전 큐 확인 '+job_id)
 
-def attach(k):
-    if not running(verified(k)): raise Notice('먼저 W로 호출하세요')
-    # A separate client allows Ctrl-] to leave without sending keystrokes to the agent.
+def terminal_input():
+    """Handle popup shortcuts before any raw input reaches the seat."""
+    data = os.read(0, 8192)
+    while data:
+        if b'\x03' in data:
+            raise CloseDashboard
+        if b'\x1d' in data:
+            return b''
+        if not data.endswith(b'\x1b'):
+            return data
+        # SSH can split a cursor or function key just after its Esc prefix.
+        if not select.select([0], [], [], ESCAPE_DELAY_MS / 1000)[0]:
+            raise CloseDashboard
+        more = os.read(0, 8192)
+        if not more:
+            return b''
+        data += more
+    return b''
+
+
+def attach(k, on_wait=None):
+    if not running(verified(k,on_wait)): raise Notice('먼저 W로 호출하세요')
+    # Only the temporary client owns this PTY. The seat has its own terminal.
     c.def_prog_mode()
     c.endwin()
     old=termios.tcgetattr(0)
@@ -167,8 +192,8 @@ def attach(k):
         tty.setraw(0)
         while True:
             for src in select.select([0,fd],[],[])[0]:
-                data=os.read(src,8192)
-                if not data or (src==0 and b'\x1d' in data): return
+                data=terminal_input() if src==0 else os.read(fd,8192)
+                if not data: return
                 os.write(fd if src==0 else 1,data)
     except OSError: pass
     finally:
@@ -201,10 +226,6 @@ def put(win,y,x,s,color=0,bold=False):
     if 0<=y<h and 0<=x<w-1:
         try: win.addstr(y,x,clip(s,w-x-1),c.color_pair(color)|(c.A_BOLD if bold else 0))
         except c.error: pass
-
-
-class CloseDashboard(Exception):
-    pass
 
 
 class DashboardWindow:
@@ -563,18 +584,21 @@ def draw(win,data,idx,queue_mode,pos,msg,project=None):
             cell(41,f'{ram:5}' if ram is not None else '    ·',3)
             cell(49,f'{cpu:5.1f}%' if cpu is not None else '    ·',3)
             cell(61,r['runtime'],3)
-        if keys: put(win,h-4,1,address(keys[idx])+'    /    Ctrl+] 접속 해제',3)
+        if keys:
+            put(win,h-4,1,address(keys[idx]),3)
+            if not msg:
+                put(win,h-3,1,'접속 중 Esc / Ctrl+C 닫기 · Ctrl+] 목록',3)
         else: put(win,5,1,'표시할 로컬 작업 좌석이 없습니다.',3)
-        put(win,h-2,1,'↑↓ 이동   Enter 접속   W 호출   S 휴면   Q 팀 Lead에 배정',1)
-        put(win,h-1,1,'Tab 작업 큐   R 갱신   X 닫기',1)
-    put(win,h-3,1,msg,4,True)
+        put(win,h-2,1,'Q Lead 배정   Enter 터미널   W 호출   S 휴면',1)
+        put(win,h-1,1,'↑↓ 이동   Tab 작업 큐   R 갱신   X 닫기',1)
+    if msg: put(win,h-3,1,msg,4,True)
     win.refresh()
 
 def main(win):
     win = DashboardWindow(win)
     c.curs_set(0)
     if hasattr(c, 'set_escdelay') and 'ESCDELAY' not in os.environ:
-        c.set_escdelay(150)
+        c.set_escdelay(ESCAPE_DELAY_MS)
     c.use_default_colors()
     for i,fg in enumerate([c.COLOR_CYAN,c.COLOR_GREEN,c.COLOR_WHITE,c.COLOR_YELLOW,c.COLOR_BLACK],1):
         c.init_pair(i,fg,c.COLOR_CYAN if i==5 else -1)
@@ -660,7 +684,10 @@ def main(win):
                             assign(lead,request,job_id,on_wait=poll)
                         return
             elif enter:
-                attach(k)
+                with win.responsive_wait() as poll:
+                    attach(k,on_wait=poll)
+                # Keys buffered before raw mode belong to the old screen.
+                win.pending.clear()
                 win.clear()
                 msg='대시보드로 돌아왔습니다'
             else:

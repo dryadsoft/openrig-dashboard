@@ -48,8 +48,10 @@ class Tests(unittest.TestCase):
                      patch.object(d,'c'), patch.object(d,'put'), patch.object(d,'draw') as draw, \
                      patch.object(d.projects,'load',return_value=(None,[])), \
                      patch.object(d,'snapshot',return_value=(self.rows,[],{})), \
+                     patch.object(d,'attach') as attach, \
                      patch.object(d,'assign',side_effect=error) as assign:
                     d.main(win)
+                attach.assert_not_called()
                 self.assertEqual(win.get_wch.call_count,reads)
                 self.assertEqual(assign.call_count,0 if confirm=='n' else 1)
                 if error:
@@ -146,6 +148,47 @@ class Tests(unittest.TestCase):
         with patch.object(p,'fleet',return_value={}),patch.object(p,'load_roles',return_value={}),patch.object(p,'queue',return_value=[]),patch.object(d,'resources',return_value={}):
             self.assertEqual(d.snapshot(),({},[],{}))
             self.assertFalse(d.keys)
+
+class SeatTerminal(unittest.TestCase):
+    def test_close_keys_do_not_reach_seat(self):
+        for key in (b'\x1b', b'\x1b\x1b', b'\x03', b'abc\x03', b'abc\x1b'):
+            with self.subTest(key=key), patch.object(d.os, 'read', return_value=key), \
+                 patch.object(d.select, 'select', return_value=([], [], [])):
+                with self.assertRaises(d.CloseDashboard):
+                    d.terminal_input()
+
+    def test_detach_is_not_close(self):
+        with patch.object(d.os, 'read', return_value=b'\x1d'):
+            self.assertEqual(d.terminal_input(), b'')
+
+    def test_escape_sequences_and_typing_pass_through(self):
+        for data in (b'\x1b[A', b'\x1bOP', b'\x1b[200~paste\x1b[201~', '한글 qX'.encode()):
+            with self.subTest(data=data), patch.object(d.os, 'read', return_value=data):
+                self.assertEqual(d.terminal_input(), data)
+
+    def test_split_arrow_is_not_escape(self):
+        with patch.object(d.os, 'read', side_effect=[b'\x1b', b'[B']), \
+             patch.object(d.select, 'select', return_value=([0], [], [])):
+            self.assertEqual(d.terminal_input(), b'\x1b[B')
+
+    def test_attach_closes_only_the_temporary_client(self):
+        for key in (b'\x1b', b'\x03'):
+            with self.subTest(key=key), patch.object(d, 'c') as curses, \
+                 patch.object(d, 'verified', return_value={'sessionStatus':'running'}), \
+                 patch.object(d, 'termios') as term, patch.object(d, 'tty'), \
+                 patch.object(d, 'signal'), patch.object(d, 'fcntl'), \
+                 patch.object(d.pty, 'fork', return_value=(1234, 7)), \
+                 patch.object(d.select, 'select', side_effect=[([0], [], []), ([], [], [])]), \
+                 patch.object(d, 'os') as system:
+                system.read.return_value = key
+                with self.assertRaises(d.CloseDashboard):
+                    d.attach(('example', 'lead'))
+                system.write.assert_not_called()
+                system.close.assert_called_once_with(7)
+                system.waitpid.assert_called_once_with(1234, 0)
+                term.tcsetattr.assert_called_once_with(0, term.TCSADRAIN, term.tcgetattr.return_value)
+                curses.reset_prog_mode.assert_called_once()
+
 
 class TaskInput(unittest.TestCase):
     def edit(self, sequence, columns=80):
