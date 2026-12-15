@@ -241,6 +241,89 @@ class TaskInput(unittest.TestCase):
         self.assertEqual(result, '한글 수정')
         win.move.assert_called_with(3, 11)
 
+    def test_mobile_ime_replaces_syllable_without_intermediate_cursor_move(self):
+        result, win = self.edit(list('ABCㅎ\x7f하\b한  글\n'), 10)
+        self.assertEqual(result, 'ABC한  글')
+        # Each replacement stays at the right edge until the next line starts.
+        self.assertEqual(win.refresh.call_count, 10)
+        self.assertEqual(win.redrawln.call_count, 2)
+        win.move.assert_called_with(4, 6)
+
+    def test_mobile_mode_waits_for_idle_and_shows_received_keys_only_in_prompt(self):
+        win = Mock()
+        win.getmaxyx.return_value = (18, 50)
+        win.get_wch.side_effect = [*'\tㅇ\x7fㅁ\x7f며\x7f면 ', d.c.error(), *'화면\ny']
+        with patch.object(d, 'put') as put, patch.object(d.c, 'curs_set', return_value=0):
+            self.assertEqual(d.ask(win, '작업 입력', mode='assignment'), '면 화면')
+        self.assertEqual(win.refresh.call_count, 3)
+        win.timeout.assert_any_call(d.MOBILE_IDLE_MS)
+        put.assert_any_call(win, 15, 2, '모바일 수신키 ㅇ<ㅁ<며<면_', 3)
+        self.assertEqual(win.get_wch(), 'y')
+
+    def test_termius_ten_key_trace_preserves_draft_and_repaints_append(self):
+        win = Mock()
+        win.getmaxyx.return_value = (18, 50)
+        trace = 'ㄱ\b기\b깃\b깅\b기ㅎ\b후'
+        win.get_wch.side_effect = [*'\t앱에 경로찾', d.c.error(), *trace, d.c.error(), '\n']
+        with patch.object(d, 'put') as put, patch.object(d.c, 'curs_set', return_value=0):
+            result = d.ask(win, '작업 입력', mode='assignment')
+        self.assertEqual(result, '앱에 경로찾기후')
+        put.assert_any_call(win, 3, 2, '앱에·경로찾기후')
+        put.assert_any_call(win, 15, 2, '모바일 수신키 ㄱ<기<깃<깅<기ㅎ<후', 3)
+        put.assert_any_call(win, 2, 2, 'U+ C571 C5D0 0020 ACBD B85C CC3E AE30 D6C4', 4)
+        self.assertEqual(win.redrawln.call_count, 2)
+        win.move.assert_called_with(3, 17)
+
+    def test_mobile_clear_toggle_and_cancel(self):
+        for keys, expected in [('\t연\x15면\t 화면\n', '면 화면'), ('\t면\x1b', ''),
+                               ('\t들어가면  화면이\n', '들어가면  화면이')]:
+            win = Mock()
+            win.getmaxyx.return_value = (18, 50)
+            win.get_wch.side_effect = list(keys)
+            with patch.object(d, 'put'), patch.object(d.c, 'curs_set', return_value=0):
+                self.assertEqual(d.ask(win, '작업 입력', mode='assignment'), expected)
+
+    def test_ten_key_araea_replacement_does_not_leave_initials(self):
+        # A ten-key keyboard cycles through araea and double araea before ㅕ.
+        syllable = '\u1106\u119e\x7f\u1106\u11a2\x7f며\x7f면'
+        for prefix in ('', '\t'):
+            with self.subTest(mobile=bool(prefix)):
+                win = Mock()
+                win.getmaxyx.return_value = (18, 50)
+                keys = prefix + '들어가' + syllable + ' 화' + syllable + 'ㅇ\x7f이'
+                win.get_wch.side_effect = [*keys, *([d.c.error()] if prefix else []), '\n']
+                with patch.object(d, 'put'), patch.object(d.c, 'curs_set', return_value=0):
+                    result = d.ask(win, '작업 입력', mode='assignment')
+                self.assertEqual(result, '들어가면 화면이')
+                win.move.assert_called_with(3, 17)
+
+    def test_delete_only_the_pending_hangul_cluster(self):
+        for initial in ('ᄀ', 'ᄆ', 'ᄒ'):
+            for vowel in ('\u119e', '\u11a2'):
+                result, _ = self.edit(['앞', ' ', initial, vowel, d.c.KEY_BACKSPACE, '\n'])
+                self.assertEqual(result, '앞')
+        for literal in ('ㅁㅁ면', 'ᄆ면', 'A', '한', '  B'):
+            result, _ = self.edit(list('앞' + literal + '\u119e\b\n'))
+            self.assertEqual(result, '앞' + literal)
+
+    def test_mobile_myeon_at_wrap_boundary(self):
+        for syllable in ('면', '면', 'ㅁ\x7f며\x7f면', 'ㅁ\b머\b며\b면'):
+            with self.subTest(syllable=syllable):
+                result, win = self.edit(list('들어가' + syllable + ' 화' + syllable + '이\n'), 12)
+                self.assertEqual(result, '들어가면 화면이')
+                win.move.assert_called_with(5, 4)
+
+    def test_mobile_ime_backspace_timeout_and_repeated_delete(self):
+        result, win = self.edit(['가', '나', '다', d.c.KEY_BACKSPACE, d.c.error(),
+                                 '라', '\x7f', '\x7f', '면', '\n'])
+        self.assertEqual(result, '가면')
+        win.move.assert_called_with(3, 6)
+        win.timeout.assert_any_call(d.IME_REPLACE_MS)
+
+    def test_backspace_before_review_or_cancel(self):
+        self.assertEqual(self.edit(list('한글\x7f\n'))[0], '한')
+        self.assertEqual(self.edit(list('한글\x7f\x1b'))[0], '')
+
     def test_wrap_and_resize(self):
         result, win = self.edit(['한','글','a',d.c.KEY_RESIZE,'끝','\n'], 10)
         self.assertEqual(result, '한글a끝')

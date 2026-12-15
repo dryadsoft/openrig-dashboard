@@ -12,6 +12,8 @@ import localrig as policy
 from localrig import RIG, Notice
 
 ESCAPE_DELAY_MS = 150
+IME_REPLACE_MS = 30
+MOBILE_IDLE_MS = 350
 
 class CloseDashboard(Exception):
     pass
@@ -291,10 +293,21 @@ def input_lines(text, columns):
     return lines
 
 
+def delete_input_character(text):
+    # Ten-key IMEs replace a consonant + araea (or double araea) with
+    # one backspace. Unlike modern syllables, NFC leaves this pair split.
+    if (len(text) >= 2 and '\u1100' <= text[-2] <= '\u1112'
+            and text[-1] in ('\u119e', '\u11a2')):
+        return text[:-2]
+    return text[:-1]
+
+
 def read_line(win, title, *, require_text=False):
     text = ''
     geometry = None
     previous = []
+    mobile = False
+    recent = deque(maxlen=12)
     old_cursor = None
     win.timeout(-1)
     try:
@@ -311,7 +324,22 @@ def read_line(win, title, *, require_text=False):
                 put(win, 1, 2, title, 1, True)
                 put(win, h-2, 2, 'Enter  검토   Ctrl+U  지우기   Esc  취소', 4)
             if h >= 7 and w >= 10:
-                lines = input_lines(text, w-5)[-max(1, h-6):]
+                # Keep diagnostics out of the draft, including on narrow screens.
+                show_codes = mobile and h >= 8
+                if show_codes:
+                    win.move(2, 2)
+                    win.clrtoeol()
+                    codes = []
+                    remaining = w - 6
+                    for ch in reversed(text[-8:]):
+                        code = f'{ord(ch):04X}'
+                        if len(code) > remaining:
+                            break
+                        codes.append(code)
+                        remaining -= len(code) + 1
+                    put(win, 2, 2, 'U+ ' + ' '.join(reversed(codes)), 4)
+                display = text.replace(' ', '·') if mobile else text
+                lines = input_lines(display, w-5)[-max(1, h-6):]
                 # Keep the real terminal cursor at the edit point, including
                 # when the input method sends a key with no committed text.
                 for i in range(max(len(lines), len(previous))):
@@ -322,30 +350,67 @@ def read_line(win, title, *, require_text=False):
                         win.clrtoeol()
                         if line:
                             put(win, 3+i, 2, line)
+                        # Repaint overwritten wide cells, including the trailing half.
+                        if mobile or (not line.startswith(old) and any(width(ch) == 2 for ch in old)):
+                            win.redrawln(3+i, 1)
+                if require_text:
+                    if mobile:
+                        win.move(h-3, 2)
+                        win.clrtoeol()
+                        put(win, h-3, 2, '모바일 수신키 ' + ''.join(recent), 3)
+                    else:
+                        put(win, h-3, 2, 'Tab  모바일 입력 · 수신키 표시', 3)
                 previous = lines
                 win.move(2+len(lines), 2+sum(width(ch) for ch in lines[-1]))
             win.refresh()
             key = win.get_wch()
-            if key == c.KEY_RESIZE:
-                geometry = None
-            elif key == '\x1b':
-                return ''
-            elif key in ('\n', '\r', c.KEY_ENTER):
-                if text.strip() or not require_text:
-                    return text.strip()
-            elif key in (c.KEY_BACKSPACE, '\x7f', '\b'):
-                text = text[:-1]
-            elif key == '\x15':
-                text = ''
-            elif isinstance(key, str) and key.isprintable():
-                # Compose conjoining Hangul jamo without rewriting unrelated
-                # parts of a task, such as a literal file name.
-                if '\u1161' <= key <= '\u1175' or '\u11a8' <= key <= '\u11c2':
-                    candidate = text[:-1] + unicodedata.normalize('NFC', text[-1:] + key)
+            while True:
+                if key == c.KEY_RESIZE:
+                    geometry = None
+                    break
+                if key == '\x1b':
+                    return ''
+                if key in ('\n', '\r', c.KEY_ENTER):
+                    if text.strip() or not require_text:
+                        return text.strip()
+                    break
+                if key == '\t' and require_text:
+                    mobile = not mobile
+                    recent.clear()
+                    geometry = None
+                    break
+                if key == '\x15':
+                    text = ''
+                    recent.clear()
+                    break
+                deleting = key in (c.KEY_BACKSPACE, '\x7f', '\b')
+                if deleting:
+                    text = delete_input_character(text)
+                elif isinstance(key, str) and key.isprintable():
+                    # Compose conjoining Hangul jamo without rewriting unrelated
+                    # parts of a task, such as a literal file name.
+                    if '\u1161' <= key <= '\u1175' or '\u11a8' <= key <= '\u11c2':
+                        candidate = text[:-1] + unicodedata.normalize('NFC', text[-1:] + key)
+                    else:
+                        candidate = text + key
+                    if len(candidate) <= 2000:
+                        text = candidate
                 else:
-                    candidate = text + key
-                if len(candidate) <= 2000:
-                    text = candidate
+                    break
+
+                # In mobile mode leave the terminal untouched throughout a
+                # burst, including the first jamo and all intermediate edits.
+                if mobile:
+                    recent.append('<' if deleting else '_' if key == ' ' else key)
+                elif not deleting:
+                    break
+                win.timeout(MOBILE_IDLE_MS if mobile else IME_REPLACE_MS)
+                try:
+                    key = win.get_wch()
+                except c.error:
+                    break
+                finally:
+                    win.timeout(-1)
     finally:
         if old_cursor is not None:
             c.curs_set(old_cursor)
