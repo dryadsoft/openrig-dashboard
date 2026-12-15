@@ -153,7 +153,28 @@ The last selection and custom paths are saved locally in `~/.config/openrig-dash
 
 ## Updates and removal
 
-- Update a GitHub installation with `herdr plugin update local.openrig`.
+### Update a GitHub installation in one command
+
+Close the Dashboard popup on the target machine. Run the following command there. The `--yes` flag approves the update for this plugin.
+
+```sh
+herdr plugin update --yes local.openrig && herdr plugin list --plugin local.openrig
+```
+
+To run the same update over SSH, replace `HOST` with your SSH alias and use this command instead.
+
+```sh
+ssh HOST 'herdr plugin update --yes local.openrig && herdr plugin list --plugin local.openrig'
+```
+
+Compare the commit after `github:dryadsoft/openrig-dashboard@` with the first field printed below, then reopen the popup. Running `git pull` in a separate checkout leaves Herdr’s managed installation unchanged.
+
+```sh
+git ls-remote https://github.com/dryadsoft/openrig-dashboard.git refs/heads/main
+```
+
+### Local installation and removal
+
 - For a local installation, run `sh install.sh` in the extracted folder. Files go to `~/.local/share/openrig-dashboard` and backups to `~/.config/openrig-dashboard/backup-*`.
 - To remove the plugin, delete only its shortcut block, then run `herdr config check && herdr server reload-config`. Use `herdr plugin uninstall local.openrig` for GitHub installations or `herdr plugin unlink local.openrig` for local links. Local backups and OpenRig services remain intact.
 

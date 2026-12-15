@@ -156,7 +156,28 @@ echo '{"id":"close","method":"popup.close","params":{}}' | nc -w 2 -U "$HOME/.co
 
 ## 업데이트 및 제거
 
-- GitHub 설치본을 업데이트하려면 `herdr plugin update local.openrig`을 실행하세요.
+### GitHub 설치본 한 번에 업데이트
+
+대상 컴퓨터에서 Dashboard 팝업을 닫고 아래 명령을 실행하세요. `--yes`는 이 플러그인의 업데이트 확인을 자동으로 승인합니다.
+
+```sh
+herdr plugin update --yes local.openrig && herdr plugin list --plugin local.openrig
+```
+
+다른 컴퓨터에서 SSH로 업데이트하려면 아래 `HOST`를 SSH 별칭으로 바꾸세요. 두 명령 중 하나만 실행하면 됩니다.
+
+```sh
+ssh HOST 'herdr plugin update --yes local.openrig && herdr plugin list --plugin local.openrig'
+```
+
+출력의 `github:dryadsoft/openrig-dashboard@` 뒤 커밋이 아래 명령의 첫 번째 값과 일치하는지 확인하고 팝업을 다시 여세요. 별도 작업 폴더에서 `git pull`을 해도 Herdr가 관리하는 GitHub 설치본은 갱신되지 않습니다.
+
+```sh
+git ls-remote https://github.com/dryadsoft/openrig-dashboard.git refs/heads/main
+```
+
+### 로컬 설치 및 제거
+
 - 로컬 소스로 설치하려면 압축을 푼 폴더에서 `sh install.sh`를 실행하세요. 설치 경로는 `~/.local/share/openrig-dashboard`, 백업 경로는 `~/.config/openrig-dashboard/backup-*`입니다.
 - 제거하려면 설정에서 이 플러그인의 단축키 블록만 삭제하고 `herdr config check && herdr server reload-config`를 실행하세요. GitHub 설치본은 `herdr plugin uninstall local.openrig`, 로컬 연결은 `herdr plugin unlink local.openrig`을 사용하세요.
 
