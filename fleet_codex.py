@@ -10,6 +10,7 @@ import sys
 import time
 
 import localrig
+import recovery
 import versions as v
 
 DAEMON = Path.home()/'.openrig/daemon.json'
@@ -109,13 +110,42 @@ def require_pin():
     return active
 
 
-def idle(r):
+def seat_blocker(r):
+    """Permit queued deliveries only after checking their state and destination."""
     a = r.get('activityState') or {}
-    return (ready(r) and r.get('resumeType')=='codex_id' and bool(r.get('resumeToken'))
-            and a.get('activity')=='idle-at-prompt' and not a.get('backgroundWork')
-            and (a.get('needsInput') or {}).get('count')==0 and r.get('terminalActive') is False
-            and not r.get('heldReason') and r.get('hasAssignedWork') is False
-            and all(r.get(k)==0 for k in ('pendingWorkCount','inProgressWorkCount','assignedWorkCount','blockedWorkCount')))
+    if not ready(r) or r.get('resumeType')!='codex_id' or not r.get('resumeToken'):
+        return '대화 또는 실행 상태 확인 필요'
+    if (a.get('activity')!='idle-at-prompt' or a.get('backgroundWork')
+            or (a.get('needsInput') or {}).get('count')!=0 or r.get('terminalActive') is not False
+            or r.get('heldReason') or r.get('arbitratedNeedsInput')):
+        return '작업 또는 입력·승인 대기'
+    if r.get('inProgressWorkCount')!=0 or r.get('blockedWorkCount')!=0:
+        return '진행·보류 작업 확인 필요'
+    count = r.get('pendingWorkCount')
+    if (type(count) is not int or count<0 or count!=r.get('assignedWorkCount')
+            or r.get('hasAssignedWork') is not bool(count)):
+        return '배정 상태 불일치'
+    if count:
+        try:
+            localrig.local_only()
+            items = [item for item in localrig.queue()
+                     if item.get('destinationSession')==r['canonicalSessionName']]
+            if recovery.pending_only(items)!=count:
+                return '대기 큐 변경 · 새로고침 필요'
+            status = localrig.rig('seat','status',r['canonicalSessionName'])
+            guard = status.get('typingGuard') or {}
+            if (status.get('origin')!='launched' or (status.get('nativeInput') or {}).get('unresolved')!=[]
+                    or guard.get('heldCount')!=0 or guard.get('pending') is not False):
+                return '세션 또는 입력 상태 확인 필요'
+        except localrig.Notice as exc:
+            return str(exc)
+        except (ValueError, OSError, subprocess.SubprocessError):
+            return '대기 큐 조회 실패'
+    return None
+
+
+def idle(r):
+    return seat_blocker(r) is None
 
 
 def restart_command(seat):
@@ -155,14 +185,17 @@ def migrate(output, progress, cancel):
         if current_version==active:
             report.append(seat+' 일치')
             continue
-        if not idle(r):
-            report.append(seat+' 작업·입력 상태로 보류')
+        blocker = seat_blocker(r)
+        if blocker:
+            report.append(seat+' 보류 · '+blocker)
             continue
         progress(seat+' 대화 유지 재시작 검사')
         cmd = restart_command(seat)
         reason = plan_refusal(output,cmd)
         if reason:
             report.append(seat+' 보류 '+reason)
+            if 'CODEX_HOME' in reason and sys.platform=='darwin':
+                report.append('데몬 재시작 후 원인 확인을 다시 실행하세요.')
             continue
         def current():
             return next((x for x in rows(output) if x['nodeId']==r['nodeId']),None)

@@ -160,3 +160,31 @@ class Fleet(unittest.TestCase):
         self.assertIn('CODEX_HOME',' '.join(result))
         run.assert_called_once()
         self.assertIn('--plan',run.call_args.args)
+
+    def test_seat_pending_deliveries_with_verified_input(self):
+        row = dict(seat('advisor-lead@kernel'),pendingWorkCount=10,assignedWorkCount=10,hasAssignedWork=True)
+        items = [dict(state='pending',destinationSession=row['canonicalSessionName']) for _ in range(10)]
+        status = dict(origin='launched',nativeInput={'unresolved':[]},typingGuard={'heldCount':0,'pending':False})
+        with patch.object(f.localrig,'local_only'),patch.object(f.localrig,'queue',return_value=items), \
+             patch.object(f.localrig,'rig',return_value=status):
+            self.assertTrue(f.idle(row))
+            status['nativeInput']['unresolved']=['approval']
+            self.assertFalse(f.idle(row))
+            status['nativeInput']['unresolved']=[]
+            items[0]['state']='in-progress'
+            self.assertFalse(f.idle(row))
+            items[0]['state']='pending'
+            items[0]['blockedOn']='external:review'
+            self.assertFalse(f.idle(row))
+            items.pop(0)
+            self.assertFalse(f.idle(row))
+
+    def test_macos_home_drift_offers_restart_without_restarting_seats(self):
+        data=('0.178.0','0.178.0',None,True)
+        with patch.object(mg.sys,'platform','darwin'),patch.object(f,'require_pin',return_value=data[0]), \
+             patch.object(f,'rows',return_value=[seat()]),patch.object(f,'actual',return_value='0.177.4'):
+            self.assertIn('restart',dict(mg.actions(data,mg.Report([],[],pending=1))))
+            run=Mock(side_effect=RuntimeError('settings_drift · CODEX_HOME 불일치'))
+            self.assertIn('홈 경로 반영',' '.join(mg.diagnose(data,run,Mock())))
+            self.assertIn('보류',' '.join(f.migrate(run,Mock(),Mock())))
+            self.assertTrue(all('--plan' in call.args for call in run.call_args_list))

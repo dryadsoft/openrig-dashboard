@@ -210,3 +210,19 @@ class RecoveryTests(unittest.TestCase):
                 else:
                     with self.assertRaisesRegex(r.localrig.Notice,'재확인 실패'):
                         r.restart_stamp(None)
+
+    def test_mac_home_only_binds_existing_native_default(self):
+        row = self.restart_fixture()
+        row['runtime']='codex'
+        with tempfile.TemporaryDirectory() as tmp,patch.object(r.localrig,'HOME',Path(tmp)), \
+             patch.dict(r.os.environ,{'CODEX_HOME':''}):
+            home=Path(tmp)/'.codex'
+            home.mkdir()
+            runtime=dict(variable='CODEX_HOME',home=str(home),source='native_default')
+            self.api.return_value['runtime_home']=runtime
+            self.assertEqual(r.mac_start_command('hook',None),['/usr/bin/env','CODEX_HOME='+str(home),'hook'])
+            runtime['home']=tmp
+            with self.assertRaises(r.localrig.Notice):
+                r.mac_start_command('hook',None)
+            runtime['source']='member'
+            self.assertEqual(r.mac_start_command('hook',None),['hook'])

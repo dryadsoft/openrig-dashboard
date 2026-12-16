@@ -6,11 +6,13 @@
 
 # OpenRig Dashboard
 
-**Linux & macOS** · Herdr TUI · v2.4.2
+**Linux & macOS** · Herdr TUI · v2.4.3
 
 Open a popup in Herdr to inspect local OpenRig teams, check the queue, assign work to a Lead, and wake idle workers. Each installation manages the computer it runs on. No SSH connection or central server is required. The dashboard interface is in Korean.
 
 ## Recovery and version management
+
+Seat updates also distinguish unclaimed pending deliveries from running work. On macOS, if CODEX_HOME drift persists after pinning, restart the daemon from management to explicitly pass its verified default home. Repeat seat diagnostics before applying. Per-account settings and native restart refusals remain in force.
 
 Daemon restart checks the full local queue and seat state before confirmation and again before restart. Unclaimed pending deliveries remain queued. Active or blocked work, unresolved prompts and uncertain seat state prevent restart and show the reason.
 

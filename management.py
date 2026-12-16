@@ -61,6 +61,8 @@ def actions(data, report=None):
             labels.append(('apply','미적용 좌석 업데이트  →  '+active))
     if active and not pinned:
         labels.append(('restart','데몬 재시작 및 좌석 복구'))
+    elif active and report and report.pending and sys.platform=='darwin':
+        labels.append(('restart','데몬 재시작 · 홈 경로 반영'))
     if sys.platform=='darwin' and (localrig.CONFIG/'recover').exists():
         labels.append(('show','실행 중인 에이전트 표시'))
     labels.append(('rig','OpenRig CLI 업데이트 확인'))
@@ -135,6 +137,7 @@ def diagnose(data, output, progress):
     lines = ['재시작 사전 검사 · 변경 없음']
     if not pinned:
         lines.append('전용 경로 미적용 · 데몬 재시작 필요')
+    home_drift = False
     for r in fleet.rows(output):
         if r['sessionStatus']!='running':
             continue
@@ -147,12 +150,17 @@ def diagnose(data, output, progress):
             lines.append(seat+' · 실행 버전 미확인')
             continue
         reason = fleet.plan_refusal(output, fleet.restart_command(seat))
-        if not fleet.idle(r):
-            lines.append(seat+' · 작업 또는 입력 상태 확인 필요')
+        blocker = fleet.seat_blocker(r)
+        if blocker:
+            lines.append(seat+' · '+blocker)
         if reason:
-            lines.append(seat+' · '+reason)
-        elif fleet.idle(r):
+            home_drift |= 'CODEX_HOME' in reason
+            lines.extend([seat, '  '+reason])
+        elif not blocker:
             lines.append(seat+' · 사전 검사 통과')
+    if home_drift and sys.platform=='darwin':
+        lines[1:1] = ['데몬 재시작 · 홈 경로 반영 후 재검사',
+                      '불일치가 계속되면 계정별 설정을 확인하세요.']
     return lines
 
 

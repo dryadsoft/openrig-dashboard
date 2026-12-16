@@ -284,6 +284,28 @@ def restart_stamp(cancel, summary=None):
     return stamp
 
 
+def mac_start_command(hook, cancel):
+    """Use an explicit default only where the daemon already resolves that home."""
+    default = localrig.HOME / '.codex'
+    command = [str(hook)]
+    homes = set()
+    for row in roster(cancel).values():
+        if row.get('runtime')!='codex' or row.get('sessionStatus')!='running':
+            continue
+        name = row['canonicalSessionName']
+        status = localrig.rig('seat','status',name,on_wait=cancel)
+        runtime = status.get('runtime_home') or {}
+        if runtime.get('source') != 'native_default':
+            continue
+        if (runtime.get('variable')!='CODEX_HOME' or runtime.get('home')!=str(default)
+                or not default.is_dir() or os.environ.get('CODEX_HOME') not in (None,'',str(default))):
+            raise localrig.Notice(name+' · 기본 CODEX_HOME 확인 필요')
+        homes.add(runtime['home'])
+    if homes:
+        command = ['/usr/bin/env', 'CODEX_HOME='+str(default), str(hook)]
+    return command
+
+
 def restart(progress, cancel):
     """Restart only the daemon, using its existing authenticated local configuration."""
     def poll():
@@ -298,6 +320,7 @@ def restart(progress, cancel):
         hook = trusted_executable(localrig.HOME / '.openrig/private/start-fleet-daemon')
         if not hook:
             raise localrig.Notice('인증된 데몬 시작 스크립트가 없습니다')
+        command = mac_start_command(hook,poll)
     elif system == 'Linux':
         unit = unit_state('openrig-daemon.service', poll)
         if (unit.get('LoadState'), unit.get('ActiveState'), unit.get('KillMode')) != ('loaded','active','process'):
@@ -311,7 +334,7 @@ def restart(progress, cancel):
     if system == 'Darwin':
         localrig.run(localrig.RIG, 'daemon', 'stop', timeout=30)
         try:
-            localrig.run(str(hook), timeout=150)
+            localrig.run(*command, timeout=150)
         except (OSError, subprocess.SubprocessError) as exc:
             raise localrig.Notice('데몬 정지 후 시작 실패 · 복구 메뉴에서 상태를 확인하세요') from exc
     else:
