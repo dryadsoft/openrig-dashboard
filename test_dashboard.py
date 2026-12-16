@@ -430,4 +430,76 @@ class Projects(unittest.TestCase):
             with self.assertRaises(p.Notice):
                 d.projects.load()
 
+
+class BlockedItems(unittest.TestCase):
+    def setUp(self):
+        self.row = dict(qitemId='qitem-123-abc', destinationSession='advisor-lead@kernel',
+                        state='blocked', blockedOn='external:codex-hook-review', tsUpdated='2026-01-02')
+        local = patch.object(p, 'local_only')
+        self.local = local.start()
+        self.addCleanup(local.stop)
+        cli = patch.object(p, 'rig')
+        self.cli = cli.start()
+        self.addCleanup(cli.stop)
+
+    def test_kernel_included_without_team_filter(self):
+        self.cli.return_value = [self.row, dict(self.row, state='pending')]
+        self.assertEqual(p.blocked_items(), [self.row])
+        self.assertIn('-A', self.cli.call_args.args)
+
+    def test_remote_rejected(self):
+        self.local.side_effect = p.Notice('remote')
+        with self.assertRaises(p.Notice):
+            p.handle_blocked(self.row,'close','reason')
+        self.cli.assert_not_called()
+
+    def test_resume_records_decision_and_reads_back(self):
+        self.cli.side_effect = [self.row, {}, dict(self.row,state='in-progress')]
+        self.assertIn('진행 중',p.handle_blocked(self.row,'resume','확인 완료'))
+        self.assertEqual(self.cli.call_args_list[1].args,
+                         ('queue','resolve',self.row['qitemId'],'--decision','확인 완료'))
+        self.assertEqual(self.cli.call_args.args, ('queue','show',self.row['qitemId']))
+
+    def test_close_is_conditional(self):
+        self.cli.side_effect = [self.row, {}, dict(self.row,state='done',closureReason='no-follow-on')]
+        self.assertIn('종료 확인',p.handle_blocked(self.row,'close','후속 없음'))
+        self.assertEqual(self.cli.call_args_list[1].args,
+                         ('queue','update',self.row['qitemId'],'--expect-state','blocked',
+                          '--state','done','--closure-reason','no-follow-on','--resolution','후속 없음'))
+
+    def test_concurrent_changes_block_write(self):
+        for changes in [dict(destinationSession='new'),dict(blockedOn='external:new'),
+                        dict(tsUpdated='later'),dict(state='done')]:
+            self.cli.reset_mock()
+            self.cli.return_value = dict(self.row,**changes)
+            with self.assertRaises(p.Notice):
+                p.handle_blocked(self.row,'close','완료')
+            self.cli.assert_called_once_with('queue','show',self.row['qitemId'])
+
+    def test_missing_reason_or_queue_dependency(self):
+        with self.assertRaises(p.Notice):
+            p.handle_blocked(self.row,'close',' ')
+        with self.assertRaises(p.Notice):
+            p.handle_blocked(dict(self.row,blockedOn='qitem-child'),'resume','test')
+        self.cli.assert_not_called()
+
+    def test_unconfirmed_result_never_retried(self):
+        self.cli.side_effect = [self.row, {}, self.row]
+        with self.assertRaises(p.Notice):
+            p.handle_blocked(self.row,'close','test')
+        self.assertEqual(self.cli.call_count,3)
+
+    @patch.object(d.c,'flushinp')
+    @patch.object(d,'put')
+    @patch.object(d,'read_line',return_value='test')
+    @patch.object(d,'ask',return_value=False)
+    def test_cancel_from_close_confirmation(self, ask, *_):
+        win = Mock()
+        win.getmaxyx.return_value = (24,48)
+        win.get_wch.side_effect = [d.c.KEY_UP,'\n','\x1b']
+        self.assertEqual(d.blocked_detail(win,self.row),'')
+        self.assertIn('종료',ask.call_args.args[1])
+        self.cli.assert_not_called()
+
+
 if __name__=='__main__': unittest.main()

@@ -606,8 +606,8 @@ def draw(win,data,idx,queue_mode,pos,msg,project=None):
     win.erase()
     n=sum(running(r) for r in seats.values())
     mem=sum(x[0] or 0 for x in stats.values())
-    put(win,0,1,'OPENRIG  /  M 복구·업데이트',1,True)
-    put(win,0,max(27,w-12),time.strftime('%H:%M:%S'),3)
+    put(win,0,1,'OPENRIG  /  M 복구·업데이트  B 보류',1,True)
+    if w>=50: put(win,0,w-12,time.strftime('%H:%M:%S'),3)
     metric='RSS' if sys.platform=='darwin' else 'PSS'
     total=str(mem) if mem else '—'
     put(win,1,1,f'실행 {n}/{len(seats)}    작업 {len(jobs)}    {metric} {total} MiB    {os.uname().nodename.split(".")[0]}',2)
@@ -621,7 +621,7 @@ def draw(win,data,idx,queue_mode,pos,msg,project=None):
         label='…/'+Path(project).name
     put(win,2,1,'P 프로젝트  '+label,1,True)
     if queue_mode:
-        put(win,3,1,'작업 큐   /   진행 중 · 대기 · 보류',1,True)
+        put(win,3,1,'작업 큐   /   B 전체 보류 항목 관리',1,True)
         if not jobs: put(win,5,2,'열린 작업이 없습니다.',3)
         size=max(1,h-10)
         start=max(0,pos-size+1)
@@ -673,6 +673,118 @@ def draw(win,data,idx,queue_mode,pos,msg,project=None):
     if msg: put(win,h-3,1,msg,4,True)
     win.refresh()
 
+def queue_text(value):
+    return ''.join(ch if ch.isprintable() else ' ' for ch in str(value or ''))
+
+
+def blocked_detail(win, row):
+    item_id = row['qitemId']
+    blocker = queue_text(row.get('blockedOn'))
+    lines = [item_id, '담당  '+queue_text(row.get('destinationSession')),
+             '요청  '+queue_text(row.get('sourceSession')), '보류  '+blocker,
+             '변경  '+queue_text(row.get('tsUpdated'))]
+    if blocker == 'external:codex-hook-review':
+        for tag in row.get('tags') or []:
+            if tag.startswith('prompt-destination:'):
+                lines.append('검토 대상  '+queue_text(tag.split(':',1)[1]))
+                break
+        lines += ['Codex Hook 검토 요청 · 대상 좌석에서 확인하세요.',
+                  '여기서 처리해도 Hook은 승인되지 않습니다.']
+    if blocker.startswith('qitem-'):
+        lines.append('선행 작업이 끝나야 재개할 수 있습니다.')
+    lines.append(queue_text(row.get('body') or row.get('summary') or row.get('displayText')))
+    if row.get('bodyTruncated'):
+        lines.append('본문 일부 생략 · rig queue show '+item_id+' --full')
+    actions = [('back', '목록으로 돌아가기')]
+    if blocker and not blocker.startswith('qitem-'):
+        actions.append(('resume', '보류 해제 · 담당자에게 재개 요청'))
+    actions.append(('close', '종료 · 후속 작업 없음'))
+    index = offset = 0
+    while True:
+        h, w = win.getmaxyx()
+        win.erase()
+        put(win, 0, 1, '보류 항목 처리', 1, True)
+        for i, (_, label) in enumerate(actions):
+            put(win, i+2, 1, ('› ' if i == index else '  ')+label, 5 if i == index else 1)
+        parts = [part for line in lines for part in wrap(line, w-3)]
+        size = max(1, h-8)
+        offset = min(offset, max(0, len(parts)-size))
+        for i, part in enumerate(parts[offset:offset+size]):
+            put(win, i+6, 1, part, 3)
+        put(win, h-1, 1, '↑↓ 선택  Enter 검토  ←→ 본문  Esc 목록', 1)
+        win.refresh()
+        win.timeout(-1)
+        key = win.get_wch()
+        if key in ('\x1b','x','X','\x03'):
+            return ''
+        if key in (c.KEY_RIGHT, c.KEY_LEFT, c.KEY_NPAGE, c.KEY_PPAGE):
+            offset = max(0, offset + (size if key in (c.KEY_RIGHT,c.KEY_NPAGE) else -size))
+        if key in (c.KEY_DOWN, c.KEY_UP, '\t'):
+            index = (index + (-1 if key == c.KEY_UP else 1)) % len(actions)
+        if key not in ('\n','\r',c.KEY_ENTER):
+            continue
+        action, label = actions[index]
+        if action == 'back':
+            return ''
+        policy.blocked_snapshot(row)
+        note = read_line(win, '해제 근거 입력' if action == 'resume' else '종료 사유 입력', require_text=True)
+        if not note:
+            continue
+        effect = ('진행 중으로 전환하고 담당자에게 알림을 요청합니다.' if action == 'resume'
+                  else '이 항목을 완료 처리합니다. 재개 요청은 보내지 않습니다.')
+        win.pending.clear()
+        c.flushinp()
+        if ask(win, label, '\n'.join([effect, *lines[:4], '처리 근거  '+note])):
+            return policy.handle_blocked(row, action, note)
+
+
+def blocked_panel(win):
+    index = 0
+    message = ''
+    refresh = True
+    try:
+        while True:
+            if refresh:
+                rows = policy.blocked_items()
+                index = min(index, max(0, len(rows)-1))
+                refresh = False
+            h, w = win.getmaxyx()
+            win.erase()
+            put(win, 0, 1, f'보류 항목  {len(rows)}건  /  Kernel · 일반 좌석', 1, True)
+            size = max(1, (h-6)//2)
+            start = max(0, index-size+1)
+            if not rows:
+                put(win, 3, 1, '보류된 큐 항목이 없습니다.', 2)
+            for i, row in enumerate(rows[start:start+size], start):
+                y = 2 + (i-start)*2
+                title = queue_text(row['destinationSession'])+'  '+queue_text(row.get('tsUpdated'))[:10]
+                put(win, y, 1, ('› ' if i == index else '  ')+title, 5 if i == index else 1)
+                put(win, y+1, 3, queue_text(row.get('blockedOn') or row.get('summary') or row['qitemId']), 3)
+            for i, part in enumerate(wrap(message, w-3)[:2]):
+                put(win, h-3+i, 1, part, 2)
+            put(win, h-1, 1, '↑↓ 선택  Enter 상세·처리  R 갱신  Esc 뒤로', 1)
+            win.refresh()
+            win.timeout(-1)
+            key = win.get_wch()
+            if key in ('\x1b','x','X','\x03'):
+                return
+            if key in ('r','R'):
+                refresh = True
+                message = ''
+            if key in (c.KEY_DOWN,c.KEY_UP,'\t') and rows:
+                index = (index + (-1 if key == c.KEY_UP else 1)) % len(rows)
+            if key in ('\n','\r',c.KEY_ENTER) and rows:
+                selected = rows[index]
+                row = policy.queue_item(selected['qitemId'])
+                if row.get('state') != 'blocked':
+                    message = '이미 변경된 항목입니다.'
+                else:
+                    message = blocked_detail(win, row)
+                refresh = True
+    finally:
+        win.timeout(250)
+
+
 def management_panel(win,dedicated=False):
     import management as mg
     import recovery
@@ -713,9 +825,13 @@ def management_panel(win,dedicated=False):
                     progress('이 장비의 Kernel 및 일반 좌석 확인 중…')
                     report=mg.seats(fleet.output,data[0])
                     sampled=time.strftime('%H:%M:%S')
+                try:
+                    held_count = str(len(policy.blocked_items()))+'건'
+                except (Notice, ValueError, KeyError, OSError, subprocess.SubprocessError):
+                    held_count = '조회 실패'
                 refresh=False
                 next_check=time.monotonic()+15
-            labels=mg.actions(data,report)
+            labels=mg.actions(data,report,held_count)
             idx=min(idx,len(labels)-1)
             h,w=win.getmaxyx()
             win.erase()
@@ -753,6 +869,9 @@ def management_panel(win,dedicated=False):
             if key in (c.KEY_DOWN,c.KEY_UP,'\t'):
                 idx=(idx+(-1 if key==c.KEY_UP else 1))%len(labels)
                 continue
+            if key=='b':
+                idx=next(i for i,(action,_) in enumerate(labels) if action=='blocked')
+                key='\n'
             if key==c.KEY_MOUSE:
                 try: _,x,y,_,state=c.getmouse()
                 except c.error: continue
@@ -765,7 +884,9 @@ def management_panel(win,dedicated=False):
             action,title=labels[idx]
             result,offset=[],0
             try:
-                if action=='recover':
+                if action=='blocked':
+                    blocked_panel(win)
+                elif action=='recover':
                     if confirm(title,['이 장비의 데몬과 Kernel, Lead를 복구합니다.',
                                       '실행 중인 좌석은 유지합니다.']):
                         result=recovery.recover(progress,cancel)
@@ -803,6 +924,8 @@ def management_panel(win,dedicated=False):
                 reason=str(exc) if isinstance(exc,(Notice,RuntimeError,ValueError)) else type(exc).__name__
                 label='데몬 재시작 보류' if action=='restart' and isinstance(exc,Notice) else '처리 결과 확인 필요'
                 result=[label,reason[:240]]
+                if label=='데몬 재시작 보류' and '작업 보류' in reason:
+                    result.append('B  보류 항목 확인·처리')
                 refresh=True
             finally:
                 c.flushinp()
@@ -867,6 +990,15 @@ def main(win):
         except c.error: continue
         if isinstance(key,str): key=key.lower()
         if key in ('x','\x1b','\x03'): return
+        if key=='b':
+            try:
+                blocked_panel(win)
+                msg=''
+            except (Notice,ValueError,KeyError,OSError,subprocess.SubprocessError) as exc:
+                msg=str(exc) if isinstance(exc,Notice) else '보류 항목 조회 실패'
+            due=0
+            win.clear()
+            continue
         if key=='m':
             management_panel(win)
             due=0

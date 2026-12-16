@@ -127,3 +127,60 @@ def darwin_stats(roots,output):
         if seen:
             result[name]=(round(sum(usage[i][0] for i in seen)/1024),sum(usage[i][1] for i in seen))
     return result
+
+
+def blocked_items():
+    """Include Kernel and stopped seats, independent of the visible team filter."""
+    local_only()
+    rows = rig('queue', 'list', '-A', '--state', 'blocked', '--limit', '1000')
+    if not isinstance(rows, list) or len(rows) >= 1000:
+        raise Notice('보류 목록 확인 필요 · 최대 999건')
+    return [row for row in rows if row['state'] == 'blocked']
+
+
+def queue_item(item_id):
+    if not re.fullmatch(r'qitem-[a-zA-Z0-9_-]+', item_id):
+        raise Notice('큐 항목 ID 확인 필요')
+    local_only()
+    row = rig('queue', 'show', item_id)
+    if not isinstance(row, dict) or row.get('qitemId') != item_id:
+        raise Notice('큐 항목 확인 실패')
+    return row
+
+
+def blocked_snapshot(row):
+    fields = ('qitemId', 'tsUpdated', 'destinationSession', 'blockedOn')
+    if row.get('state') != 'blocked' or not all(row.get(k) for k in fields):
+        raise Notice('보류 상태 변경 또는 정보 부족 · 새로고침하세요')
+    return tuple(row[k] for k in fields)
+
+
+def handle_blocked(row, action, note):
+    item_id = row['qitemId']
+    note = note.strip()
+    if not note or len(note) > 2000:
+        raise Notice('처리 근거를 입력하세요')
+    if action == 'resume' and not row.get('blockedOn', '').startswith('qitem-'):
+        args = ('resolve', item_id, '--decision', note)
+    elif action == 'close':
+        args = ('update', item_id, '--expect-state', 'blocked', '--state', 'done',
+                '--closure-reason', 'no-follow-on', '--resolution', note)
+    else:
+        raise Notice('선행 작업을 먼저 처리하세요')
+    if blocked_snapshot(row) != blocked_snapshot(queue_item(item_id)):
+        raise Notice('담당자 또는 보류 사유 변경 · 다시 확인하세요')
+    local_only()
+    # A timed-out request may already have committed. Never retry a write.
+    try:
+        response = rig('queue', *args)
+        if not isinstance(response, dict) or response.get('ok') is False:
+            raise Notice('OpenRig 처리 거부 · 큐 상태를 확인하세요')
+        current = queue_item(item_id)
+    except (ValueError, OSError, subprocess.SubprocessError, Notice) as exc:
+        raise Notice('처리 결과 미확인 · 재시도 전 큐를 확인하세요') from exc
+    if action == 'resume' and current.get('state') == 'in-progress':
+        return '보류 해제 · 진행 중으로 전환 · 작업 종료 전까지 재시작 보류'
+    if (action == 'close' and current.get('state') == 'done'
+            and current.get('closureReason') == 'no-follow-on'):
+        return '종료 확인 · 후속 작업 없음'
+    raise Notice('처리 후 예상 상태와 다릅니다 · 큐를 다시 확인하세요')

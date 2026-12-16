@@ -50,9 +50,10 @@ def header(data):
             '데몬  전용 경로 사용 중' if pinned else '데몬  전용 경로 미적용 · 재시작 필요']
 
 
-def actions(data, report=None):
+def actions(data, report=None, held_count=''):
     active, installed, previous, pinned = data
     labels = [('recover','OpenRig 복구'), ('refresh','버전 및 좌석 새로고침')]
+    labels.append(('blocked', '보류 항목 관리  '+held_count+'  [B]'))
     if newer(active,installed):
         labels.append(('update','Codex 업데이트  →  '+installed))
     if active and report and (report.pending or report.unknown):

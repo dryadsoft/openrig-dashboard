@@ -6,11 +6,13 @@
 
 # OpenRig Dashboard
 
-**Linux & macOS** · Herdr TUI · v2.4.4
+**Linux & macOS** · Herdr TUI · v2.4.5
 
 Open a popup in Herdr to inspect local OpenRig teams, check the queue, assign work to a Lead, and wake idle workers. Each installation manages the computer it runs on. No SSH connection or central server is required. The dashboard interface is in Korean.
 
 ## Recovery and version management
+
+Press **B** from the dashboard or recovery menu to review blocked items across all local seats, including Kernel. Enter opens details. Resume records evidence, moves work to in-progress and requests an owner notification. Close records no further action. Both require a reason and Y confirmation. Neither approves hooks nor restarts the daemon.
 
 Seat updates also distinguish unclaimed pending deliveries from running work. On macOS, if CODEX_HOME drift persists after pinning, restart the daemon from management to explicitly pass its verified default home. Repeat seat diagnostics before applying. Per-account settings and native restart refusals remain in force.
 
