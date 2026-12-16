@@ -1,0 +1,177 @@
+"""Keep the selected release distinct from running local Codex processes."""
+from functools import lru_cache
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+import localrig
+import versions as v
+
+DAEMON = Path.home()/'.openrig/daemon.json'
+BIN = v.ROOT/'bin/codex'
+
+
+def pinned():
+    try:
+        pid = int(json.loads(DAEMON.read_text())['pid'])
+        if pid <= 1:
+            return False
+        if sys.platform == 'darwin':
+            raw = subprocess.check_output(['/bin/ps','eww','-p',str(pid),'-o','command='],
+                                          stderr=subprocess.DEVNULL)
+            match = re.search(rb' PATH=([^ ]+)', raw)
+        else:
+            raw = Path(f'/proc/{pid}/environ').read_bytes()
+            match = re.search(rb'(?:^|\0)PATH=([^\0]+)', raw)
+        return bool(match and shutil.which('codex',path=os.fsdecode(match[1])) == str(BIN))
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        return False
+
+
+def output(*args):
+    localrig.local_only()
+    if args[0] != 'rig':
+        raise ValueError('OpenRig 명령만 지원합니다')
+    proc = subprocess.run([localrig.RIG,*args[1:]], text=True, capture_output=True,
+                          stdin=subprocess.DEVNULL, timeout=150)
+    if proc.returncode:
+        try:
+            code = json.loads(proc.stdout).get('code')
+        except (ValueError,AttributeError):
+            code = None
+        raise RuntimeError(code or 'OpenRig 응답을 확인하세요')
+    return proc.stdout
+
+
+def rows(run):
+    data = json.loads(run('rig','ps','--nodes','-A','--full','--json'))
+    if not isinstance(data,list):
+        raise RuntimeError('로컬 좌석 조회 실패')
+    return [r for r in data if r['runtime']=='codex']
+
+
+@lru_cache(maxsize=32)
+def binary_hash(path, inode, modified, size):
+    # A global npm update can unlink a running executable. Never execute a PID path.
+    with open(path,'rb') as stream:
+        return v.digest(stream,'sha256').hexdigest()
+
+
+def linux_version(pid):
+    exe = Path(f'/proc/{pid}/exe')
+    stat = exe.stat()
+    digest = binary_hash(exe,stat.st_ino,stat.st_mtime_ns,stat.st_size)
+    for receipt in (v.ROOT/'receipts').glob('*.json'):
+        if json.loads(receipt.read_text()).get('bin/codex') == digest:
+            return v.version(receipt.stem)
+    return '미확인'
+
+
+def ready(r):
+    return (r['sessionStatus']=='running' and r.get('startupStatus')=='ready'
+            and not r.get('needsAttention')
+            and (r.get('identityVerdict') or {}).get('verdict')=='verified')
+
+
+def actual(r):
+    if not ready(r):
+        return '확인 필요' if r['sessionStatus']=='running' else '중지'
+    pid = r['identityVerdict']['evidence']['observedPid']
+    if sys.platform.startswith('linux'):
+        try:
+            return linux_version(int(pid))
+        except (ValueError, OSError):
+            return '미확인'
+    result = subprocess.run(['/usr/sbin/lsof','-a','-p',str(int(pid)),'-d','txt','-Fn'],
+                            text=True,capture_output=True,timeout=6)
+    for line in result.stdout.splitlines():
+        if line.startswith(('n'+str(v.ROOT/'releases')+'/', 'n'+str(v.CASK)+'/')):
+            m = re.search(r'/(\d+\.\d+\.\d+)(?:\.upgrading)?/bin/codex$',line)
+            if m:
+                return m[1]
+    return '미확인'
+
+
+def require_pin():
+    active = v.status(v.ROOT)['active']
+    if not pinned() or not active:
+        raise RuntimeError('전용 경로 적용 대기 중입니다. 데몬 시작 경로를 확인하세요.')
+    if subprocess.check_output([str(BIN),'--version'],text=True,timeout=8).strip() != 'codex-cli '+active:
+        raise RuntimeError('전용 Codex 버전 불일치')
+    return active
+
+
+def idle(r):
+    a = r.get('activityState') or {}
+    return (ready(r) and r.get('resumeType')=='codex_id' and bool(r.get('resumeToken'))
+            and a.get('activity')=='idle-at-prompt' and not a.get('backgroundWork')
+            and (a.get('needsInput') or {}).get('count')==0 and r.get('terminalActive') is False
+            and not r.get('heldReason') and r.get('hasAssignedWork') is False
+            and all(r.get(k)==0 for k in ('pendingWorkCount','inProgressWorkCount','assignedWorkCount','blockedWorkCount')))
+
+
+def migrate(output, progress, cancel):
+    active = require_pin()
+    report = []
+    targets = rows(output)
+    if not targets:
+        return ['보류 · 조회된 Codex 좌석 없음']
+    for index,r in enumerate(targets,1):
+        cancel()
+        progress(f"{index}/{len(targets)}  {r['canonicalSessionName']} 확인 중")
+        seat = r['canonicalSessionName']
+        if r['sessionStatus']!='running':
+            report.append(seat+' 다음 실행 시 적용')
+            continue
+        current_version = actual(r)
+        if current_version in ('미확인', '확인 필요'):
+            report.append(seat+' 버전 미확인 · 보류')
+            continue
+        if current_version==active:
+            report.append(seat+' 일치')
+            continue
+        if not idle(r):
+            report.append(seat+' 작업·입력 상태로 보류')
+            continue
+        progress(seat+' 대화 유지 재시작 검사')
+        cmd = ['rig','seat','restart',seat,'--keep-conversation','--json']
+        try:
+            plan = json.loads(output(*cmd,'--plan'))
+            if not plan.get('ok'):
+                raise RuntimeError(plan.get('code','plan failed'))
+        except RuntimeError as exc:
+            try:
+                reason = json.loads(str(exc))['code']
+            except (ValueError,KeyError):
+                reason = str(exc)[:80]
+            report.append(seat+' 보류 '+reason)
+            continue
+        def current():
+            return next((x for x in rows(output) if x['nodeId']==r['nodeId']),None)
+        x = current()
+        if (not x or not idle(x) or x['resumeToken']!=r['resumeToken'] or
+                x['identityVerdict']['evidence']['observedPid']!=r['identityVerdict']['evidence']['observedPid']
+                or require_pin()!=active):
+            report.append(seat+' 변경 감지로 보류')
+            continue
+        cancel()
+        try:
+            result = json.loads(output(*cmd,'--reason','Herdr Codex '+active))
+            if not result.get('ok'):
+                raise RuntimeError(result.get('code','restart failed'))
+            for _ in range(15):
+                y = current()
+                if y and ready(y) and y['resumeToken']==r['resumeToken'] and actual(y)==active and y['identityVerdict']['evidence']['observedPid']!=r['identityVerdict']['evidence']['observedPid']:
+                    report.append(seat+' '+active+' 확인')
+                    break
+                time.sleep(1)
+            else:
+                raise RuntimeError('대화 또는 실행 버전 미확인')
+        except RuntimeError as exc:
+            return report+[seat+' 이후 적용 중단',str(exc)[:180]]
+    return report

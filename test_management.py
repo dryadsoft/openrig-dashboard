@@ -1,0 +1,123 @@
+import json
+import unittest
+from unittest.mock import patch,Mock
+import fleet_codex as f
+import management as mg
+
+
+def seat(name='dev-build@starter',pid=12):
+    return dict(canonicalSessionName=name, nodeId=name,rigName=name.split('@')[1],
+                runtime='codex',logicalId='dev.build',sessionStatus='running',
+                startupStatus='ready',identityVerdict=dict(verdict='verified',evidence=dict(observedPid=pid)),
+                activityState=dict(activity='idle-at-prompt',needsInput=dict(count=0)),
+                hasAssignedWork=False,terminalActive=False,pendingWorkCount=0,inProgressWorkCount=0,
+                assignedWorkCount=0,blockedWorkCount=0,resumeToken='token',resumeType='codex_id')
+
+
+class Fleet(unittest.TestCase):
+    def test_local_codex_only(self):
+        rows=[seat(),seat('advisor-lead@kernel'),dict(seat(),runtime='terminal')]
+        self.assertEqual(f.rows(lambda *a:json.dumps(rows)),rows[:2])
+
+    def test_busy_and_uncertain_not_restarted(self):
+        for field,value in [('terminalActive',True),('pendingWorkCount',1),('needsAttention',True),
+                            ('hasAssignedWork',True),('resumeToken',None),('activityState',None),
+                            ('inProgressWorkCount',1),('identityVerdict',None)]:
+            self.assertFalse(f.idle(dict(seat(),**{field:value})))
+
+    def test_unpinned_rejected_before_mutation(self):
+        with patch.object(f,'pinned',return_value=False),patch.object(f.v,'status',return_value={'active':'1'}):
+            with self.assertRaises(RuntimeError): f.migrate(None,None,None)
+
+    @patch.object(f,'require_pin',return_value='2')
+    @patch.object(f,'actual',side_effect=lambda x:'1' if x['identityVerdict']['evidence']['observedPid']==12 else '2')
+    def test_both_groups_keep_conversation(self,*_):
+        for name in ('dev-build@starter','advisor-lead@kernel'):
+            out=Mock(return_value='{"ok":true}')
+            with patch.object(f,'rows',side_effect=[[seat(name)],[seat(name)],[seat(name,13)]]):
+                self.assertEqual(f.migrate(out,Mock(),Mock()),[name+' 2 확인'])
+            self.assertIn('--plan',out.call_args_list[0].args)
+            self.assertIn('--keep-conversation',out.call_args.args)
+            self.assertNotIn('--plan',out.call_args.args)
+
+    @patch.object(f,'require_pin',return_value='2')
+    @patch.object(f,'actual',return_value='1')
+    def test_recheck_after_plan(self,*_):
+        out=Mock(return_value='{"ok":true}')
+        with patch.object(f,'rows',side_effect=[[seat()],[dict(seat(),inProgressWorkCount=1)]]):
+            self.assertIn('보류',f.migrate(out,Mock(),Mock())[0])
+        self.assertEqual(out.call_count,1)
+
+    def test_version_states(self):
+        for installed, expected in [('1.10.0',True),('1.9.0',False),('1.8.0',False),(None,False)]:
+            data=('1.9.0',installed,None,False)
+            self.assertEqual('update' in dict(mg.actions(data)),expected)
+            self.assertEqual('업데이트 가능' in mg.header(data)[2],expected)
+            self.assertNotIn('rollback',dict(mg.actions(data)))
+
+    @patch.object(mg.localrig,'local_only')
+    def test_update_and_deferred(self,local):
+        data=('0.177.4','0.178.0',None,True)
+        progress=Mock()
+        with patch.object(mg,'info',return_value=data),patch.object(f.v,'stage') as stage,patch.object(f.v,'switch') as switch,patch.object(f,'migrate',return_value=['qa 보류']) as migrate:
+            result=mg.execute('update',data,None,progress,Mock())
+            stage.assert_called_once_with(f.v.ROOT,data[1])
+            switch.assert_called_once_with(f.v.ROOT,data[1])
+            migrate.assert_called_once()
+            self.assertIn('대기',result[1])
+            self.assertEqual([x.args[0][:3] for x in progress.call_args_list],['1/3','2/3','3/3'])
+
+    @patch.object(mg.localrig,'local_only')
+    def test_no_change_if_candidate_changed(self,local):
+        with patch.object(mg,'info',return_value=('1.0.0','1.0.2',None,True)),patch.object(f.v,'stage') as stage:
+            result=mg.execute('update',('1.0.0','1.0.1',None,True),None,None,None)
+            self.assertIn('다시 확인',result[0])
+            stage.assert_not_called()
+
+    @patch.object(mg.localrig,'local_only',side_effect=mg.localrig.Notice('remote'))
+    def test_remote_update_rejected(self,local):
+        with patch.object(mg.versions,'stage') as stage:
+            with self.assertRaises(mg.localrig.Notice):
+                mg.execute('update',None,None,None,None)
+            stage.assert_not_called()
+
+    @patch.object(f.v,'ROOT')
+    def test_linux_receipt(self,root):
+        receipt=Mock(stem='0.177.4')
+        receipt.read_text.return_value='{"bin/codex":"abc"}'
+        root.__truediv__.return_value.glob.return_value=[receipt]
+        with patch.object(f.Path,'stat'),patch.object(f,'binary_hash',return_value='abc'):
+            self.assertEqual(f.linux_version(123),'0.177.4')
+
+    def test_management_available_when_daemon_down(self):
+        import dashboard as d
+        win=Mock()
+        win.get_wch.side_effect=['M','x']
+        with patch.object(d,'c'),patch.object(d,'put'),patch.object(d,'management_panel') as menu, \
+             patch.object(d,'snapshot',side_effect=RuntimeError('offline')), \
+             patch.object(d.projects,'load',return_value=(None,[])):
+            d.main(win)
+        menu.assert_called_once()
+
+    def test_cancel_update_preserves_version(self):
+        import dashboard as d
+        win=d.DashboardWindow(Mock())
+        win.screen.getmaxyx.return_value=(24,48)
+        win.screen.get_wch.side_effect=['\t','\t','\n','n','x']
+        with patch.object(d,'c'),patch.object(d,'put'),patch.object(mg,'execute') as execute, \
+             patch.object(mg,'actions',return_value=[('recover','복구'),('refresh','조회'),('update','업데이트')]), \
+             patch.object(mg,'info',return_value=('1.0.0','1.0.1',None,False)), \
+             patch.object(mg,'seats',return_value=[]):
+            d.management_panel(win)
+        execute.assert_not_called()
+
+    def test_cli_upgrade_blocked_with_daemon(self):
+        pair=('0.7.30','0.7.32')
+        with patch.object(mg,'rig_versions',return_value=pair), \
+             patch.object(mg.localrig,'run',return_value='/mock') as run, \
+             patch.object(mg.localrig,'RIG','/mock/@openrig/cli/rig'), \
+             patch.object(f,'DAEMON') as daemon:
+            daemon.exists.return_value=True
+            with self.assertRaises(mg.localrig.Notice):
+                mg.upgrade_rig(pair)
+            self.assertEqual(run.call_count,1)

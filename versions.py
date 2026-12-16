@@ -1,0 +1,283 @@
+"""Stage and select verified Codex packages for OpenRig."""
+import argparse
+import base64
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import urllib.request
+
+ROOT = Path.home() / ".local/share/openrig-codex"
+CASK = Path("/opt/homebrew/Caskroom/codex")
+BREW_BIN = Path("/opt/homebrew/bin/codex")
+CACHE = Path.home() / ".codex/packages/app-server-daemon/releases"
+TARGET = {
+    ("Linux", "x86_64"): "x86_64-unknown-linux-musl",
+    ("Darwin", "arm64"): "aarch64-apple-darwin",
+    ("Darwin", "x86_64"): "x86_64-apple-darwin",
+}.get((platform.system(), platform.machine()))
+if TARGET == "x86_64-apple-darwin":
+    CASK = Path("/usr/local/Caskroom/codex")
+    BREW_BIN = Path("/usr/local/bin/codex")
+LINUX = "x86_64-unknown-linux-musl"
+REGISTRY = "https://registry.npmjs.org/@openai"
+WRAPPER = r'''#!/usr/bin/python3
+import json
+import os
+from pathlib import Path
+import re
+import sys
+
+root = Path(__file__).resolve().parents[1]
+try:
+    active = json.loads((root / "state.json").read_text())["active"]
+    if not isinstance(active, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", active):
+        raise ValueError("no active version")
+    binary = str(root / "releases" / active / "bin/codex")
+    os.execv(binary, [binary] + sys.argv[1:])
+except (OSError, ValueError, KeyError) as error:
+    sys.exit("OpenRig Codex: " + str(error))
+'''
+
+REQUIREMENT = 'anchor apple generic and certificate leaf[subject.OU] = "2DC432GLL2"'
+
+
+def version(value):
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", value):
+        raise ValueError(f"Invalid version: {value}")
+    return value
+
+
+def source_for(requested):
+    if not TARGET:
+        raise ValueError("Unsupported Codex platform")
+    if TARGET == LINUX:
+        if requested:
+            return version(requested), None
+        npm = Path(subprocess.check_output(["npm", "root", "-g"], text=True).strip())
+        package = npm / "@openai/codex"
+        metadata = json.loads((package / "package.json").read_text())
+        if metadata.get("name") != "@openai/codex":
+            raise ValueError("Unexpected npm package")
+        return version(metadata["version"]), package
+    if not requested:
+        candidate = BREW_BIN.resolve(strict=True).parents[1]
+        if candidate.parent != CASK:
+            raise ValueError("Homebrew Codex does not resolve into the expected Caskroom")
+        requested = candidate.name
+    requested = version(requested)
+    for directory in (CASK / requested, CACHE / f"{requested}-{TARGET}"):
+        if (directory / "codex-package.json").is_file():
+            return requested, directory
+    raise ValueError(f"No installed or cached package for {requested}")
+
+
+def digest(stream, algorithm):
+    result = hashlib.new(algorithm)
+    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+        result.update(chunk)
+    return result
+
+
+def inventory(directory):
+    hashes = {}
+    for path in directory.rglob("*"):
+        if path.is_symlink():
+            raise ValueError(f"Unexpected symlink: {path}")
+        if path.is_file():
+            with path.open("rb") as handle:
+                hashes[str(path.relative_to(directory))] = digest(handle, "sha256").hexdigest()
+    return hashes
+
+
+def linux_package(directory, requested):
+    tagged = requested + "-linux-x64"
+    archive_url = f"{REGISTRY}/codex/-/codex-{tagged}.tgz"
+    with urllib.request.urlopen(f"{REGISTRY}%2fcodex/{tagged}", timeout=30) as response:
+        metadata = json.load(response)
+    dist = metadata.get("dist", {})
+    integrity = dist.get("integrity", "")
+    if (metadata.get("name") != "@openai/codex" or metadata.get("version") != tagged
+            or dist.get("tarball") != archive_url or not integrity.startswith("sha512-")):
+        raise ValueError("Unexpected npm package metadata")
+    expected = base64.b64decode(integrity[7:], validate=True)
+    prefix = f"package/vendor/{LINUX}/"
+    directory.mkdir()
+    with tempfile.TemporaryFile(dir=directory.parent) as archive:
+        with urllib.request.urlopen(archive_url, timeout=120) as response:
+            shutil.copyfileobj(response, archive)
+        archive.seek(0)
+        if digest(archive, "sha512").digest() != expected:
+            raise ValueError("npm archive integrity mismatch")
+        archive.seek(0)
+        with tarfile.open(fileobj=archive, mode="r:gz") as tar:
+            for member in tar:
+                if not member.name.startswith(prefix):
+                    continue
+                relative = Path(member.name[len(prefix):])
+                if relative.is_absolute() or ".." in relative.parts:
+                    raise ValueError("Invalid npm archive path")
+                path = directory / relative
+                if member.isdir():
+                    path.mkdir(parents=True, exist_ok=True)
+                    continue
+                if not member.isfile():
+                    raise ValueError("Unexpected npm archive member")
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with tar.extractfile(member) as payload, path.open("xb") as handle:
+                    shutil.copyfileobj(payload, handle)
+                path.chmod(0o755 if member.mode & 0o111 else 0o644)
+    return inventory(directory)
+
+
+def verify(directory, requested):
+    metadata = json.loads((directory / "codex-package.json").read_text())
+    expected = dict(version=requested, layoutVersion=1, target=TARGET, variant="codex",
+                    entrypoint="bin/codex",
+                    pathDir="codex-path", resourcesDir="codex-resources")
+    if any(metadata.get(k) != v for k, v in expected.items()):
+        raise ValueError("Unexpected Codex package layout or version")
+    required = ["bin/codex", "bin/codex-code-mode-host", "codex-path/rg"]
+    if "execServer" in metadata:
+        if metadata["execServer"] != "bin/codex-exec-server":
+            raise ValueError("Unexpected exec-server path")
+        required.append(metadata["execServer"])
+    if not all(os.access(directory / name, os.X_OK) for name in required):
+        raise ValueError("Incomplete Codex package")
+    for path in directory.rglob("*"):
+        if path.is_symlink():
+            if path == directory / "codex" and os.readlink(path) == "bin/codex":
+                continue
+            raise ValueError(f"Unexpected symlink: {path}")
+        if TARGET != LINUX and path.is_file() and (
+            path.parent.name in {"bin", "codex-path"} or path.suffix == ".dylib"
+        ):
+            subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "-R", "=" + REQUIREMENT,
+                            str(path)], check=True)
+    reported = subprocess.check_output([str(directory / "bin/codex"), "--version"], text=True)
+    if reported.strip() != f"codex-cli {requested}":
+        raise ValueError(f"Unexpected version output: {reported.strip()}")
+
+
+def atomic_write(path, content, mode):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
+        temporary = Path(handle.name)
+        try:
+            handle.write(content.encode())
+            handle.flush()
+            os.fchmod(handle.fileno(), mode)
+            os.fsync(handle.fileno())
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+@contextlib.contextmanager
+def lock(root):
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (root / ".lock").open("a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
+def status(root):
+    state = root / "state.json"
+    data = json.loads(state.read_text()) if state.exists() else {"active": None, "previous": None}
+    releases = root / "releases"
+    data["staged"] = sorted(p.name for p in releases.glob("[0-9]*") if p.is_dir())
+    return data
+
+
+def stage(root, requested):
+    source = None
+    if requested:
+        requested = version(requested)
+    else:
+        requested, source = source_for(None)
+    with lock(root):
+        releases = root / "releases"
+        releases.mkdir(exist_ok=True)
+        destination = releases / requested
+        if destination.exists():
+            verify_staged(root, requested)
+        else:
+            with tempfile.TemporaryDirectory(dir=releases) as work:
+                package = Path(work) / "package"
+                if TARGET == LINUX:
+                    hashes = linux_package(package, requested)
+                else:
+                    if source is None:
+                        _, source = source_for(requested)
+                    shutil.copytree(source, package, symlinks=True)
+                verify(package, requested)
+                if TARGET == LINUX:
+                    receipts = root / "receipts"
+                    receipts.mkdir(exist_ok=True)
+                    atomic_write(receipts / f"{requested}.json", json.dumps(hashes), 0o600)
+                os.rename(package, destination)
+        bindir = root / "bin"
+        bindir.mkdir(exist_ok=True)
+        atomic_write(bindir / "codex", WRAPPER, 0o755)
+
+
+def verify_staged(root, requested):
+    package = root / "releases" / requested
+    if TARGET == LINUX:
+        receipt = root / "receipts" / f"{requested}.json"
+        if json.loads(receipt.read_text()) != inventory(package):
+            raise ValueError("Staged package integrity mismatch")
+    verify(package, requested)
+
+
+def switch(root, requested=None):
+    with lock(root):
+        state = status(root)
+        target = version(requested) if requested else state["previous"]
+        if not target or target not in state["staged"]:
+            raise ValueError("Requested release has not been staged")
+        verify_staged(root, target)
+        if target != state["active"]:
+            updated = {"active": target, "previous": state["active"]}
+            atomic_write(root / "state.json", json.dumps(updated) + "\n", 0o600)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    actions = parser.add_subparsers(dest="action", required=True)
+    actions.add_parser("stage").add_argument("version", nargs="?")
+    actions.add_parser("activate").add_argument("version")
+    for name in ("rollback", "path", "status"):
+        actions.add_parser(name)
+    args = parser.parse_args()
+    if args.action == "stage":
+        stage(ROOT, args.version)
+    elif args.action == "activate":
+        switch(ROOT, args.version)
+    elif args.action == "rollback":
+        switch(ROOT)
+    data = status(ROOT)
+    if args.action == "path":
+        if not data["active"]:
+            raise ValueError("No active OpenRig Codex release")
+        entry = ROOT / "releases" / version(data["active"]) / "bin/codex"
+        if not entry.is_file():
+            raise ValueError(f"Missing active executable: {entry}")
+        print(entry)
+    else:
+        print(json.dumps(data))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        sys.exit(str(exc))

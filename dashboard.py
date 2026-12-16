@@ -606,13 +606,13 @@ def draw(win,data,idx,queue_mode,pos,msg,project=None):
     win.erase()
     n=sum(running(r) for r in seats.values())
     mem=sum(x[0] or 0 for x in stats.values())
-    put(win,0,1,'OPENRIG   /   Dashboard',1,True)
+    put(win,0,1,'OPENRIG  /  M 복구·업데이트',1,True)
     put(win,0,max(27,w-12),time.strftime('%H:%M:%S'),3)
     metric='RSS' if sys.platform=='darwin' else 'PSS'
     total=str(mem) if mem else '—'
     put(win,1,1,f'실행 {n}/{len(seats)}    작업 {len(jobs)}    {metric} {total} MiB    {os.uname().nodename.split(".")[0]}',2)
     if h<10 or w<48:
-        put(win,3,1,'48열 × 10행 이상으로 늘려 주세요',4)
+        put(win,3,1,'M 관리 · 48열 × 10행 이상으로 늘려 주세요',4)
         put(win,h-1,1,'Esc / X 닫기',1)
         win.refresh()
         return
@@ -673,6 +673,130 @@ def draw(win,data,idx,queue_mode,pos,msg,project=None):
     if msg: put(win,h-3,1,msg,4,True)
     win.refresh()
 
+def management_panel(win,dedicated=False):
+    import management as mg
+    import recovery
+    import fleet_codex as fleet
+
+    def progress(message):
+        win.erase()
+        put(win,0,1,'OPENRIG   /   로컬 관리',1,True)
+        for i,line in enumerate(wrap(message,win.getmaxyx()[1]-3)):
+            put(win,i+2,1,line,2,True)
+        win.refresh()
+
+    def cancel():
+        return False
+
+    def confirm(title,lines):
+        win.pending.clear()
+        c.flushinp()
+        return ask(win,title,'\n'.join(lines))
+
+    idx=offset=0
+    result=[]
+    refresh=True
+    next_check=0
+    try: c.mousemask(c.BUTTON1_CLICKED | c.BUTTON1_PRESSED)
+    except c.error: pass
+    try:
+        while True:
+            if refresh or time.monotonic()>=next_check:
+                try:
+                    data=mg.info()
+                except (OSError,ValueError,KeyError) as exc:
+                    result=['전용 버전 설정 확인 필요',type(exc).__name__]
+                    data=(None,None,None,False)
+                if refresh:
+                    progress('이 장비의 Kernel 및 일반 좌석 확인 중…')
+                    seats=mg.seats(fleet.output)
+                    sampled=time.strftime('%H:%M:%S')
+                refresh=False
+                next_check=time.monotonic()+15
+            labels=mg.actions(data)
+            idx=min(idx,len(labels)-1)
+            h,w=win.getmaxyx()
+            win.erase()
+            put(win,0,1,'OPENRIG   /   '+('macOS' if sys.platform=='darwin' else 'Linux')+'   /   복구·업데이트',1,True)
+            put(win,0,max(42,w-10),sampled,3)
+            for i,line in enumerate(mg.header(data)):
+                put(win,1+i,1,line,2 if i==2 else 4 if i==3 and not data[3] else 0,i in (0,2))
+            top=6
+            for i,(_,label) in enumerate(labels):
+                put(win,top+i,1,('› ' if i==idx else '  ')+label,5 if i==idx else 1,i==idx)
+            start=top+len(labels)+1
+            lines=[part for line in (result or seats) for part in wrap(line,w-3)]
+            size=max(1,h-start-1)
+            offset=min(offset,max(0,len(lines)-size))
+            for i,line in enumerate(lines[offset:offset+size]):
+                put(win,start+i,1,line,3 if i else 2,i==0)
+            hint='↑↓ 선택  Enter 실행  R 갱신'
+            if len(lines)>size: hint+='  PgDn'
+            hint+=('  Esc 목록' if result else '  X 닫기' if dedicated else '  Esc 뒤로')
+            put(win,h-1,1,hint,1)
+            win.refresh()
+            win.timeout(1000)
+            try: key=win.get_wch()
+            except c.error: continue
+            if isinstance(key,str): key=key.lower()
+            if key in ('x','\x1b','\x03'):
+                if result or (dedicated and key=='\x1b'):
+                    result,offset=[],0
+                    continue
+                return
+            if key in (c.KEY_NPAGE,c.KEY_PPAGE):
+                offset=max(0,offset+(size if key==c.KEY_NPAGE else -size))
+                continue
+            if key in (c.KEY_DOWN,c.KEY_UP,'\t'):
+                idx=(idx+(-1 if key==c.KEY_UP else 1))%len(labels)
+                continue
+            if key==c.KEY_MOUSE:
+                try: _,x,y,_,state=c.getmouse()
+                except c.error: continue
+                if not (state and top<=y<top+len(labels) and x>0): continue
+                idx=y-top
+            elif key=='r':
+                result,offset,refresh=[],0,True
+                continue
+            elif key not in ('\n','\r',c.KEY_ENTER): continue
+            action,title=labels[idx]
+            result,offset=[],0
+            try:
+                if action=='recover':
+                    if confirm(title,['이 장비의 데몬과 Kernel, Lead를 복구합니다.',
+                                      '실행 중인 좌석은 유지합니다.']):
+                        result=recovery.recover(progress,cancel)
+                elif action=='show':
+                    policy.local_only()
+                    hook=recovery.adapter_path()
+                    if not hook: raise Notice('로컬 어댑터를 확인하세요.')
+                    progress('실행 중인 에이전트 연결 중')
+                    result=policy.run(str(hook),'show').splitlines()
+                elif action=='rig':
+                    progress('OpenRig CLI 설치 버전 및 npm 배포 버전 조회 중…')
+                    pair=mg.rig_versions()
+                    result=['OpenRig CLI    '+pair[0]+'   /   npm    '+pair[1]]
+                    if not mg.newer(*pair):
+                        result.append('업데이트 없음')
+                    elif confirm(title,result+['npm 전역 설치를 변경합니다. 실행 중인 데몬은 중지하지 않습니다.']):
+                        progress('OpenRig CLI 업데이트 준비 중')
+                        result=mg.upgrade_rig(pair)
+                elif action!='refresh':
+                    if confirm(title,mg.confirm(action,data)):
+                        result=mg.execute(action,data,fleet.output,progress,cancel)
+                refresh=True
+            except (Notice,RuntimeError,ValueError,OSError,KeyError,subprocess.SubprocessError) as exc:
+                reason=str(exc) if isinstance(exc,(Notice,RuntimeError,ValueError)) else type(exc).__name__
+                result=['처리 결과 확인 필요',reason[:160]]
+                refresh=True
+            finally:
+                c.flushinp()
+    finally:
+        try: c.mousemask(0)
+        except c.error: pass
+        win.timeout(250)
+
+
 def main(win):
     win = DashboardWindow(win)
     c.curs_set(0)
@@ -682,6 +806,9 @@ def main(win):
     for i,fg in enumerate([c.COLOR_CYAN,c.COLOR_GREEN,c.COLOR_WHITE,c.COLOR_YELLOW,c.COLOR_BLACK],1):
         c.init_pair(i,fg,c.COLOR_CYAN if i==5 else -1)
     win.timeout(250)
+    if __name__=='__main__' and sys.argv[1:]==['manage']:
+        management_panel(win, dedicated=True)
+        return
     idx=pos=0
     queue_mode=False
     data=None
@@ -713,7 +840,8 @@ def main(win):
             due=time.monotonic()+5
         if data: draw(win,data,idx,queue_mode,pos,msg,project)
         else:
-            put(win,3,1,msg+'   R 재시도   X 닫기',4)
+            put(win,0,1,'M 복구·업데이트   R 재시도   X 닫기',1,True)
+            put(win,3,1,msg,4)
             win.refresh()
         if os.getenv('OPENRIG_DASHBOARD_SMOKE')=='1':
             if not valid: raise RuntimeError('no snapshot')
@@ -724,6 +852,11 @@ def main(win):
         except c.error: continue
         if isinstance(key,str): key=key.lower()
         if key in ('x','\x1b','\x03'): return
+        if key=='m':
+            management_panel(win)
+            due=0
+            win.clear()
+            continue
         if key=='r': due=0
         if key=='p':
             try:

@@ -6,9 +6,20 @@
 
 # OpenRig Dashboard
 
-**Linux & macOS** · Herdr TUI · v2.3.5
+**Linux & macOS** · Herdr TUI · v2.4.0
 
 Open a popup in Herdr to inspect local OpenRig teams, check the queue, assign work to a Lead, and wake idle workers. Each installation manages the computer it runs on. No SSH connection or central server is required. The dashboard interface is in Korean.
+
+## Recovery and version management
+
+Press **M** in the dashboard, even if seat discovery failed. Run `sh start.sh manage` from the installation folder to open management directly. **R** refreshes the list. **Enter** selects an action and **Y** confirms changes. Use PgUp and PgDn for long results.
+
+- Recovery checks the local Kernel and team Leads. On Linux it uses the existing user services `openrig-daemon.service` and `rig-leads.service` when available. Individual restores check the snapshot and effects on other seats. Running and intentionally stopped seats stay untouched.
+- Codex updates compare the selected version against Homebrew on macOS or global npm on Linux x86_64. The update appears only for a newer installed version. macOS copies the signed package. Linux downloads the matching official npm archive and checks SHA-512. Staged releases can be reused offline. Integrity checks do not establish seat compatibility.
+- Stage the initial release with `python3 versions.py stage` and select it with `python3 versions.py activate VERSION`. Prepend `$HOME/.local/share/openrig-codex/bin` to the daemon launch PATH only, preserving credentials and existing paths. Until the daemon uses this path, version changes only update the selection.
+- With the dedicated path active, eligible idle Codex seats in the Kernel and teams restart individually on their own conversations. Stopped seats pick up the release at next launch. Busy or unverified seats are deferred. The previous release can be restored when available. Unknown running versions are marked as unverified.
+- The separate OpenRig CLI update check queries npm. Installation requires confirmation, a matching global npm installation and no existing daemon record. Update the Herdr plugin separately with the GitHub command below.
+- On macOS an optional owner-controlled executable at `~/.config/openrig-dashboard/recover` can prepare the daemon without arguments, finish recovery with `after`, or display agents with `show`. Only install hooks you have reviewed. Personal settings and service files remain local.
 
 ## Recommended setup · Ask your AI
 

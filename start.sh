@@ -9,6 +9,7 @@ if [ -f "$HOME/.config/openrig-dashboard/paths" ]; then
 fi
 case "${1:-}" in
     open) exec "${HERDR_BIN_PATH:-herdr}" plugin pane open --plugin local.openrig --entrypoint dashboard ;;
+    manage) exec python3 -X utf8 dashboard.py manage ;;
     dashboard) exec python3 -X utf8 dashboard.py ;;
     *) exit 2 ;;
 esac
