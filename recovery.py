@@ -1,15 +1,17 @@
 """Operator-triggered recovery on the local host."""
+from datetime import datetime, timezone
 import os
 import platform
 import stat
 import subprocess
+import time
 
 import localrig
 
 
 def unit_state(unit, cancel):
     text = localrig.run('systemctl', '--user', 'show', unit, '-p', 'LoadState',
-                        '-p', 'ActiveState', on_wait=cancel)
+                        '-p', 'ActiveState', '-p', 'KillMode', on_wait=cancel)
     return dict(line.split('=', 1) for line in text.splitlines() if '=' in line)
 
 
@@ -18,8 +20,7 @@ def start_unit(unit, cancel):
     localrig.run('systemctl', '--user', 'start', unit, timeout=390, on_wait=cancel)
 
 
-def adapter_path():
-    path = localrig.CONFIG / 'recover'
+def trusted_executable(path):
     if not os.path.lexists(path):
         return None
     for entry in (path.parent, path):
@@ -29,6 +30,10 @@ def adapter_path():
     if not stat.S_ISREG(info.st_mode) or not os.access(path, os.X_OK):
         raise localrig.Notice('복구 어댑터 실행 권한을 확인하세요')
     return path
+
+
+def adapter_path():
+    return trusted_executable(localrig.CONFIG / 'recover')
 
 
 def roster(cancel):
@@ -78,7 +83,7 @@ def restore_one(key, row, cancel):
     return '복구 결과 확인 필요'
 
 
-def recover(progress, cancel):
+def recover(progress, cancel, *, reconcile_workers=True):
     """Return display lines. Cancellation exceptions propagate to the panel."""
     def poll():
         if cancel():
@@ -141,7 +146,7 @@ def recover(progress, cancel):
         for key in waiting:
             state = '기존 세션 복구 확인' if key in current and restored(rows[key], current[key]) else '복구 보류'
             lines.append(rows[key]['canonicalSessionName'] + ' · ' + state)
-    if system == 'Darwin' and hook:
+    if system == 'Darwin' and hook and reconcile_workers:
         localrig.local_only(on_wait=poll)
         if adapter_path() != hook:
             raise localrig.Notice('복구 어댑터가 변경되었습니다')
@@ -151,3 +156,113 @@ def recover(progress, cancel):
     ready = (status.get('kernel') or {}).get('state') == 'ready'
     lines.append('커널 준비 완료' if ready else '커널 상태 확인 필요')
     return lines
+
+
+def unattended_console(row, pid, cancel):
+    # The kernel topology viewer keeps node in the foreground even when unused.
+    if (row.get('rigName'), row.get('logicalId'), row.get('nodeKind'),
+            row.get('runtime'), row.get('restorePolicy')) != (
+            'kernel','operator.human','infrastructure','terminal','checkpoint_only'):
+        return False
+    target = '=' + row['canonicalSessionName']
+    panes = localrig.run('tmux','list-panes','-s','-t',target,'-F',
+                         '#{pane_pid} #{pane_current_command} #{session_attached} #{pane_in_mode}',
+                         on_wait=cancel)
+    if panes.splitlines() != [f'{pid} node 0 0']:
+        return False
+    screen = localrig.run('tmux','capture-pane','-pt',target+':',on_wait=cancel)
+    return screen.rstrip().endswith('\n[kernel] topology')
+
+
+def restart_stamp(cancel):
+    localrig.local_only(on_wait=cancel)
+    if localrig.queue(on_wait=cancel):
+        raise localrig.Notice('처리 중인 큐 항목이 있어 재시작을 보류했습니다')
+    rows = roster(cancel)
+    if not rows:
+        raise localrig.Notice('좌석 목록을 확인할 수 없습니다')
+    stamp = {}
+    for key, row in rows.items():
+        name = row['canonicalSessionName']
+        blocked = localrig.Notice(name + ' · 작업·입력 또는 세션 상태를 확인하세요')
+        if (row.get('hasAssignedWork') is not False or row.get('needsAttention') is not False
+                or row.get('heldReason') or any(row.get(k) != 0 for k in
+                ('pendingWorkCount','inProgressWorkCount','assignedWorkCount','blockedWorkCount'))):
+            raise blocked
+        if row['sessionStatus'] == 'exited' and row.get('intentionallyStopped') is True:
+            stamp[key] = (row['nodeId'], 'stopped')
+            continue
+        verdict = row.get('identityVerdict') or {}
+        activity = row.get('activityState') or {}
+        pid = (verdict.get('evidence') or {}).get('observedPid')
+        if (row['sessionStatus'] != 'running' or row.get('startupStatus') != 'ready'
+                or row.get('intentionallyStopped') is not False or verdict.get('verdict') != 'verified'
+                or not pid or (activity.get('needsInput') or {}).get('count') != 0
+                or activity.get('backgroundWork')):
+            raise blocked
+        if ((row.get('terminalActive') is not False or activity.get('activity') != 'idle-at-prompt')
+                and not unattended_console(row, pid, cancel)):
+            raise blocked
+        try:
+            observed = datetime.fromisoformat(verdict['observedAt'].replace('Z', '+00:00'))
+            age = (datetime.now(timezone.utc) - observed).total_seconds()
+        except (KeyError, TypeError, ValueError, AttributeError):
+            raise blocked
+        if not 0 <= age <= 180:
+            raise blocked
+        status = localrig.rig('seat', 'status', name, on_wait=cancel)
+        typing = status.get('typingGuard') or {}
+        if (status.get('origin') != 'launched' or (status.get('nativeInput') or {}).get('unresolved') != []
+                or typing.get('heldCount') != 0 or typing.get('pending') is not False):
+            raise blocked
+        stamp[key] = (row['nodeId'], pid, row.get('resumeToken'), activity.get('seq'))
+    return stamp
+
+
+def restart(progress, cancel):
+    """Restart only the daemon, using its existing authenticated local configuration."""
+    def poll():
+        if cancel():
+            raise KeyboardInterrupt
+
+    poll()
+    progress('재시작 전 좌석과 큐 확인 중')
+    first = restart_stamp(poll)
+    system = platform.system()
+    if system == 'Darwin':
+        hook = trusted_executable(localrig.HOME / '.openrig/private/start-fleet-daemon')
+        if not hook:
+            raise localrig.Notice('인증된 데몬 시작 스크립트가 없습니다')
+    elif system == 'Linux':
+        unit = unit_state('openrig-daemon.service', poll)
+        if (unit.get('LoadState'), unit.get('ActiveState'), unit.get('KillMode')) != ('loaded','active','process'):
+            raise localrig.Notice('데몬 전용 사용자 서비스 설정을 확인하세요')
+    else:
+        raise localrig.Notice('지원하는 데몬 재시작 경로가 없습니다')
+    if restart_stamp(poll) != first:
+        raise localrig.Notice('좌석 상태가 변경되어 재시작을 보류했습니다')
+    poll()
+    progress('데몬 재시작 중')
+    if system == 'Darwin':
+        localrig.run(localrig.RIG, 'daemon', 'stop', timeout=30)
+        try:
+            localrig.run(str(hook), timeout=150)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise localrig.Notice('데몬 정지 후 시작 실패 · 복구 메뉴에서 상태를 확인하세요') from exc
+    else:
+        localrig.run('systemctl','--user','restart','openrig-daemon.service',timeout=150)
+    progress('재시작한 데몬 응답 확인 중')
+    for attempt in range(30):
+        poll()
+        try:
+            status = localrig.rig('status', on_wait=poll)
+            if isinstance(status.get('kernel'), dict):
+                break
+        except (subprocess.SubprocessError, ValueError):
+            pass
+        if attempt < 29:
+            time.sleep(1)
+    else:
+        raise localrig.Notice('재시작 후 데몬 응답을 확인할 수 없습니다')
+    lines = recover(progress, cancel, reconcile_workers=False)
+    return ['데몬 재시작 완료'] + lines + ['실행 중인 좌석의 Codex 버전은 좌석 적용 메뉴에서 확인하세요']

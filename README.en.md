@@ -6,13 +6,17 @@
 
 # OpenRig Dashboard
 
-**Linux & macOS** · Herdr TUI · v2.4.0
+**Linux & macOS** · Herdr TUI · v2.4.1
 
 Open a popup in Herdr to inspect local OpenRig teams, check the queue, assign work to a Lead, and wake idle workers. Each installation manages the computer it runs on. No SSH connection or central server is required. The dashboard interface is in Korean.
 
 ## Recovery and version management
 
 Press **M** in the dashboard, even if seat discovery failed. Run `sh start.sh manage` from the installation folder to open management directly. **R** refreshes the list. **Enter** selects an action and **Y** confirms changes. Use PgUp and PgDn for long results.
+
+The target is the selected Codex release on this host. Each group shows matching running seats divided by all running seats. Stopped seats are excluded and unknown versions never count as matches. Press R to refresh.
+
+Diagnostics only request restart plans. If the daemon lacks the dedicated path, review the connection interruption before confirming a daemon restart and seat recovery. Work and session checks must pass first. Use the pending-seat update action for remaining older processes once the daemon uses the dedicated path. A `settings_drift` refusal requires reviewing launch settings. No forced migration is attempted.
 
 - Recovery checks the local Kernel and team Leads. On Linux it uses the existing user services `openrig-daemon.service` and `rig-leads.service` when available. Individual restores check the snapshot and effects on other seats. Running and intentionally stopped seats stay untouched.
 - Codex updates compare the selected version against Homebrew on macOS or global npm on Linux x86_64. The update appears only for a newer installed version. macOS copies the signed package. Linux downloads the matching official npm archive and checks SHA-512. Staged releases can be reused offline. Integrity checks do not establish seat compatibility.

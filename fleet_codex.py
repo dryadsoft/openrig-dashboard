@@ -41,7 +41,10 @@ def output(*args):
                           stdin=subprocess.DEVNULL, timeout=150)
     if proc.returncode:
         try:
-            code = json.loads(proc.stdout).get('code')
+            error = json.loads(proc.stdout)
+            code = error.get('code')
+            if code=='settings_drift' and 'codex home' in str(error.get('message','')).lower():
+                code += ' · CODEX_HOME 불일치'
         except (ValueError,AttributeError):
             code = None
         raise RuntimeError(code or 'OpenRig 응답을 확인하세요')
@@ -115,6 +118,23 @@ def idle(r):
             and all(r.get(k)==0 for k in ('pendingWorkCount','inProgressWorkCount','assignedWorkCount','blockedWorkCount')))
 
 
+def restart_command(seat):
+    return ['rig','seat','restart',seat,'--keep-conversation','--json']
+
+
+def plan_refusal(run, cmd):
+    try:
+        plan = json.loads(run(*cmd,'--plan'))
+        if plan.get('ok') is True:
+            return None
+        code = plan.get('code') or '계획 확인 실패'
+    except (RuntimeError,ValueError,subprocess.SubprocessError) as exc:
+        code = str(exc)[:80]
+    if code=='settings_drift':
+        return 'settings_drift · 실행 설정 불일치'
+    return code
+
+
 def migrate(output, progress, cancel):
     active = require_pin()
     report = []
@@ -139,16 +159,9 @@ def migrate(output, progress, cancel):
             report.append(seat+' 작업·입력 상태로 보류')
             continue
         progress(seat+' 대화 유지 재시작 검사')
-        cmd = ['rig','seat','restart',seat,'--keep-conversation','--json']
-        try:
-            plan = json.loads(output(*cmd,'--plan'))
-            if not plan.get('ok'):
-                raise RuntimeError(plan.get('code','plan failed'))
-        except RuntimeError as exc:
-            try:
-                reason = json.loads(str(exc))['code']
-            except (ValueError,KeyError):
-                reason = str(exc)[:80]
+        cmd = restart_command(seat)
+        reason = plan_refusal(output,cmd)
+        if reason:
             report.append(seat+' 보류 '+reason)
             continue
         def current():

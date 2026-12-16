@@ -52,7 +52,7 @@ class Fleet(unittest.TestCase):
         for installed, expected in [('1.10.0',True),('1.9.0',False),('1.8.0',False),(None,False)]:
             data=('1.9.0',installed,None,False)
             self.assertEqual('update' in dict(mg.actions(data)),expected)
-            self.assertEqual('업데이트 가능' in mg.header(data)[2],expected)
+            self.assertEqual('업데이트 가능' in mg.header(data)[1],expected)
             self.assertNotIn('rollback',dict(mg.actions(data)))
 
     @patch.object(mg.localrig,'local_only')
@@ -107,7 +107,7 @@ class Fleet(unittest.TestCase):
         with patch.object(d,'c'),patch.object(d,'put'),patch.object(mg,'execute') as execute, \
              patch.object(mg,'actions',return_value=[('recover','복구'),('refresh','조회'),('update','업데이트')]), \
              patch.object(mg,'info',return_value=('1.0.0','1.0.1',None,False)), \
-             patch.object(mg,'seats',return_value=[]):
+             patch.object(mg,'seats',return_value=mg.Report([],[])):
             d.management_panel(win)
         execute.assert_not_called()
 
@@ -121,3 +121,42 @@ class Fleet(unittest.TestCase):
             with self.assertRaises(mg.localrig.Notice):
                 mg.upgrade_rig(pair)
             self.assertEqual(run.call_count,1)
+
+    def test_installed_match_does_not_hide_old_kernel(self):
+        data=('0.178.0','0.178.0',None,False)
+        rows=[seat('advisor-lead@kernel')]*3+[seat()]*4
+        with patch.object(f,'actual',side_effect=['0.177.4']*3+['0.178.0']*4):
+            report=mg.summarize(rows,data[0])
+        self.assertEqual(report.pending,3)
+        self.assertIn('적용 미완료',report.summary[0])
+        self.assertIn('Kernel 0/3',report.summary[1])
+        self.assertIn('일반 좌석 4/4',report.summary[1])
+        self.assertNotIn('업데이트 없음',' '.join(mg.header(data)))
+        actions=dict(mg.actions(data,report))
+        self.assertTrue({'diagnose','restart'}<=actions.keys())
+        self.assertFalse({'apply','update'}&actions.keys())
+        self.assertIn('apply',dict(mg.actions((*data[:3],True),report)))
+
+    def test_stopped_workers_excluded_from_running_totals(self):
+        rows=[seat('x@kernel')]*3+[seat()]*3+[dict(seat(),sessionStatus='exited')]*7
+        with patch.object(f,'actual',return_value='0.177.4') as actual:
+            report=mg.summarize(rows,'0.177.4')
+        self.assertEqual(actual.call_count,6)
+        self.assertIn('6개 좌석 적용 완료',report.summary[0])
+        self.assertIn('일반 좌석 3/3',report.summary[1])
+        self.assertIn('중지 7',report.summary[1])
+
+    def test_unknown_does_not_report_complete(self):
+        with patch.object(f,'actual',return_value='미확인'):
+            report=mg.summarize([seat()],'0.178.0')
+        self.assertEqual(report.unknown,1)
+        self.assertNotIn('완료',report.summary[0])
+        self.assertNotIn('완료',mg.summarize([],'0.178.0').summary[0])
+
+    def test_diagnostics_plan_only(self):
+        run=Mock(side_effect=RuntimeError('settings_drift · CODEX_HOME 불일치'))
+        with patch.object(f,'rows',return_value=[seat()]),patch.object(f,'actual',return_value='0.177.4'):
+            result=mg.diagnose(('0.178.0','0.178.0',None,False),run,Mock())
+        self.assertIn('CODEX_HOME',' '.join(result))
+        run.assert_called_once()
+        self.assertIn('--plan',run.call_args.args)

@@ -697,35 +697,38 @@ def management_panel(win,dedicated=False):
     result=[]
     refresh=True
     next_check=0
+    data=None
     try: c.mousemask(c.BUTTON1_CLICKED | c.BUTTON1_PRESSED)
     except c.error: pass
     try:
         while True:
             if refresh or time.monotonic()>=next_check:
+                last = data
                 try:
                     data=mg.info()
                 except (OSError,ValueError,KeyError) as exc:
                     result=['전용 버전 설정 확인 필요',type(exc).__name__]
                     data=(None,None,None,False)
-                if refresh:
+                if refresh or data!=last:
                     progress('이 장비의 Kernel 및 일반 좌석 확인 중…')
-                    seats=mg.seats(fleet.output)
+                    report=mg.seats(fleet.output,data[0])
                     sampled=time.strftime('%H:%M:%S')
                 refresh=False
                 next_check=time.monotonic()+15
-            labels=mg.actions(data)
+            labels=mg.actions(data,report)
             idx=min(idx,len(labels)-1)
             h,w=win.getmaxyx()
             win.erase()
             put(win,0,1,'OPENRIG   /   '+('macOS' if sys.platform=='darwin' else 'Linux')+'   /   복구·업데이트',1,True)
-            put(win,0,max(42,w-10),sampled,3)
-            for i,line in enumerate(mg.header(data)):
-                put(win,1+i,1,line,2 if i==2 else 4 if i==3 and not data[3] else 0,i in (0,2))
-            top=6
+            if w>=52: put(win,0,w-10,sampled,3)
+            for i,line in enumerate(mg.header(data)+report.summary):
+                warning = (i==2 and not data[3]) or (i==3 and (report.pending or report.unknown))
+                put(win,1+i,1,line,4 if warning else 2 if i==3 else 0,i in (0,3,4))
+            top=7 if h>=len(labels)+12 else 6
             for i,(_,label) in enumerate(labels):
                 put(win,top+i,1,('› ' if i==idx else '  ')+label,5 if i==idx else 1,i==idx)
             start=top+len(labels)+1
-            lines=[part for line in (result or seats) for part in wrap(line,w-3)]
+            lines=[part for line in (result or report.lines) for part in wrap(line,w-3)]
             size=max(1,h-start-1)
             offset=min(offset,max(0,len(lines)-size))
             for i,line in enumerate(lines[offset:offset+size]):
@@ -766,6 +769,14 @@ def management_panel(win,dedicated=False):
                     if confirm(title,['이 장비의 데몬과 Kernel, Lead를 복구합니다.',
                                       '실행 중인 좌석은 유지합니다.']):
                         result=recovery.recover(progress,cancel)
+                elif action=='diagnose':
+                    result=mg.diagnose(data,fleet.output,progress)
+                elif action=='restart':
+                    if confirm(title,['이 장비의 OpenRig 연결이 일시 중단됩니다.',
+                                      '작업 또는 입력이 감지되면 재시작을 보류합니다.',
+                                      '기존 좌석은 이전 버전으로 남을 수 있습니다.',
+                                      '복구 후 미적용 좌석을 별도로 업데이트하세요.']):
+                        result=recovery.restart(progress,cancel)
                 elif action=='show':
                     policy.local_only()
                     hook=recovery.adapter_path()
