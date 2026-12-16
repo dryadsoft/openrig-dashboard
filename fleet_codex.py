@@ -43,7 +43,7 @@ def output(*args):
     if proc.returncode:
         try:
             error = json.loads(proc.stdout)
-            code = error.get('code')
+            code = error.get('code') or (error.get('error') or {}).get('code')
             if code=='settings_drift' and 'codex home' in str(error.get('message','')).lower():
                 code += ' · CODEX_HOME 불일치'
         except (ValueError,AttributeError):
@@ -152,11 +152,50 @@ def restart_command(seat):
     return ['rig','seat','restart',seat,'--keep-conversation','--json']
 
 
-def plan_refusal(run, cmd):
+def resume_failure(row):
+    evidence = (row.get('identityVerdict') or {}).get('evidence') or {}
+    if evidence.get('observedCommand') not in ('zsh', 'bash', 'sh', 'fish'):
+        return None
+    try:
+        localrig.local_only()
+        screen = localrig.run('tmux', 'capture-pane', '-pt',
+                              '='+row['canonicalSessionName']+':', timeout=4)
+    except (localrig.Notice, OSError, subprocess.SubprocessError):
+        return None
+    # Never show terminal contents or replay a command into a shell.
+    if 'Cannot confirm --add-dir in the current workspace before resuming.' in ''.join(screen.splitlines()):
+        return '--add-dir 오류 · Codex 종료 · 기존 대화 재개 후 rig reconcile-session 필요'
+    return None
+
+
+def resume_guard(plan):
+    pid = (plan.get('oldProcess') or {}).get('pid')
+    if type(pid) is not int or pid <= 1:
+        return '재시작 대상 PID 미확인'
+    try:
+        args = localrig.run('ps', '-ww', '-p', str(pid), '-o', 'command=', timeout=4).split()
+        if not args:
+            return '기존 실행 옵션 미확인'
+        if not any(a == '--add-dir' or a.startswith('--add-dir=') for a in args):
+            return None
+        if any(a.startswith('--add-dir=') for a in args) or any(
+                i+1 == len(args) or not os.path.isabs(args[i+1])
+                for i,a in enumerate(args) if a == '--add-dir'):
+            return '--add-dir 경로 형식 미확인 · 기존 버전 유지'
+        if (plan.get('settings') or {}).get('effective', {}).get('sandbox') != 'danger-full-access':
+            return '0.178.0 대화 복원과 --add-dir 충돌 · 기존 버전 유지'
+        if BIN.read_text() != v.WRAPPER:
+            return '전용 실행기 갱신 필요 · 기존 버전 유지'
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return '실행 옵션 또는 전용 실행기 확인 실패 · 기존 버전 유지'
+    return None
+
+
+def plan_refusal(run, cmd, active=None):
     try:
         plan = json.loads(run(*cmd,'--plan'))
         if plan.get('ok') is True:
-            return None
+            return resume_guard(plan) if active=='0.178.0' else None
         code = plan.get('code') or '계획 확인 실패'
     except (RuntimeError,ValueError,subprocess.SubprocessError) as exc:
         code = str(exc)[:80]
@@ -180,7 +219,7 @@ def migrate(output, progress, cancel):
             continue
         current_version = actual(r)
         if current_version in ('미확인', '확인 필요'):
-            report.append(seat+' 버전 미확인 · 보류')
+            report.append(seat+' 보류 · '+(resume_failure(r) or '버전 미확인'))
             continue
         if current_version==active:
             report.append(seat+' 일치')
@@ -191,7 +230,7 @@ def migrate(output, progress, cancel):
             continue
         progress(seat+' 대화 유지 재시작 검사')
         cmd = restart_command(seat)
-        reason = plan_refusal(output,cmd)
+        reason = plan_refusal(output,cmd,active)
         if reason:
             report.append(seat+' 보류 '+reason)
             if 'CODEX_HOME' in reason and sys.platform=='darwin':
@@ -218,6 +257,16 @@ def migrate(output, progress, cancel):
                 time.sleep(1)
             else:
                 raise RuntimeError('대화 또는 실행 버전 미확인')
-        except RuntimeError as exc:
-            return report+[seat+' 이후 적용 중단',str(exc)[:180]]
+        except (RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+            detail = str(exc)[:180]
+            try:
+                last = current()
+                if last:
+                    detail = resume_failure(last) or detail
+                    if (ready(last) and last.get('resumeToken') == r['resumeToken']
+                            and actual(last) == current_version):
+                        detail = '기존 버전 실행 확인 · '+current_version+' · '+detail
+            except (RuntimeError, ValueError, OSError, subprocess.SubprocessError, localrig.Notice):
+                pass
+            return report+[seat+' 이후 적용 중단',detail]
     return report

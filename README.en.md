@@ -6,7 +6,7 @@
 
 # OpenRig Dashboard
 
-**Linux & macOS** · Herdr TUI · v2.4.3
+**Linux & macOS** · Herdr TUI · v2.4.4
 
 Open a popup in Herdr to inspect local OpenRig teams, check the queue, assign work to a Lead, and wake idle workers. Each installation manages the computer it runs on. No SSH connection or central server is required. The dashboard interface is in Korean.
 
@@ -273,3 +273,5 @@ In the same terminal, restore the backup from step 4. You can still use the comm
 ```sh
 cp -p "$backup" "$cfg" && herdr config check && herdr server reload-config
 ```
+
+For Codex 0.178.0 resumes, the OpenRig launcher omits redundant absolute `--add-dir` arguments only for explicitly unrestricted seats. Updates pause for restricted seats using these arguments. If the adjusted executable cannot start, the launcher tries the previous 0.177.4 release once with the original arguments when available. It never replays input into a shell or a started process.

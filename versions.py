@@ -37,13 +37,50 @@ from pathlib import Path
 import re
 import sys
 
+def resume_args(args, active):
+    # 0.178.0 rejects --add-dir on resume, even for existing directories.
+    # Only omit redundant grants on an explicitly unrestricted OpenRig launch.
+    if (active != "0.178.0" or not os.environ.get("OPENRIG_SESSION_NAME")
+            or "resume" not in args or "--add-dir" not in args or "--" in args):
+        return args
+    index = args.index("resume")
+    if (not re.fullmatch(r"[a-fA-F0-9-]{36}", next(iter(args[index+1:]), ""))
+            or args.count("-s") + args.count("--sandbox") != 1
+            or any(a.startswith("--sandbox=") for a in args)
+            or not any(args[i:i+2] in (["-s", "danger-full-access"],
+                                      ["--sandbox", "danger-full-access"]) for i in range(index))):
+        return args
+    result = args[:index+2]
+    i = index+2
+    while i < len(args):
+        if args[i] == "--add-dir":
+            if i+1 >= len(args) or not os.path.isabs(args[i+1]):
+                return args
+            i += 2
+        else:
+            result.append(args[i])
+            i += 1
+    return result
+
+
 root = Path(__file__).resolve().parents[1]
 try:
-    active = json.loads((root / "state.json").read_text())["active"]
+    state = json.loads((root / "state.json").read_text())
+    active = state["active"]
     if not isinstance(active, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", active):
         raise ValueError("no active version")
     binary = str(root / "releases" / active / "bin/codex")
-    os.execv(binary, [binary] + sys.argv[1:])
+    original = sys.argv[1:]
+    args = resume_args(original, active)
+    try:
+        os.execv(binary, [binary] + args)
+    except OSError:
+        # exec failed before Codex started. Never retry a possibly live session.
+        if args == original or state.get("previous") != "0.177.4":
+            raise
+        fallback = str(root / "releases" / "0.177.4" / "bin/codex")
+        print("OpenRig Codex: launch failed, resuming with 0.177.4", file=sys.stderr)
+        os.execv(fallback, [fallback] + original)
 except (OSError, ValueError, KeyError) as error:
     sys.exit("OpenRig Codex: " + str(error))
 '''
@@ -195,6 +232,19 @@ def status(root):
     releases = root / "releases"
     data["staged"] = sorted(p.name for p in releases.glob("[0-9]*") if p.is_dir())
     return data
+
+
+def refresh_launcher(root):
+    with lock(root):
+        path = root / "bin/codex"
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("전용 실행기 경로 확인 필요")
+        current = path.read_bytes()
+        if current == WRAPPER.encode():
+            return
+        if hashlib.sha256(current).hexdigest() != "e6755fac03408883df4f883b43fca85a45701dbc38c4cbca0989591bc822e0e8":
+            raise ValueError("사용자 지정 실행기 유지 · 호환성 확인 필요")
+        atomic_write(path, WRAPPER, 0o755)
 
 
 def stage(root, requested):

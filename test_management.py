@@ -188,3 +188,23 @@ class Fleet(unittest.TestCase):
             self.assertIn('홈 경로 반영',' '.join(mg.diagnose(data,run,Mock())))
             self.assertIn('보류',' '.join(f.migrate(run,Mock(),Mock())))
             self.assertTrue(all('--plan' in call.args for call in run.call_args_list))
+
+class ResumeSafety(unittest.TestCase):
+    def test_restricted_seat_stays_running(self):
+        plan = {'ok':True,'oldProcess':{'pid':123},'settings':{'effective':{'sandbox':'workspace-write'}}}
+        run = Mock(return_value=json.dumps(plan))
+        with patch.object(f.localrig,'run',return_value='codex resume id --add-dir /work'), \
+                patch.object(f,'rows',return_value=[seat()]),patch.object(f,'actual',return_value='0.177.4'), \
+                patch.object(f,'require_pin',return_value='0.178.0'):
+            self.assertIn('--add-dir',f.migrate(run,Mock(),Mock())[0])
+            run.assert_called_once()
+            self.assertIn('--plan',run.call_args.args)
+
+    def test_shell_error_is_redacted(self):
+        row = seat()
+        row['identityVerdict']['evidence']['observedCommand']='zsh'
+        screen = 'private\nError: Cannot confirm --add-dir in the current workspace before resuming.'
+        with patch.object(f.localrig,'local_only'),patch.object(f.localrig,'run',return_value=screen):
+            message = f.resume_failure(row)
+            self.assertIn('--add-dir',message)
+            self.assertNotIn('private',message)

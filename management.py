@@ -147,9 +147,9 @@ def diagnose(data, output, progress):
         seat = r['canonicalSessionName']
         progress(seat+' 재시작 조건 확인 중')
         if version in ('미확인','확인 필요'):
-            lines.append(seat+' · 실행 버전 미확인')
+            lines.append(seat+' · '+(fleet.resume_failure(r) or '실행 버전 미확인'))
             continue
-        reason = fleet.plan_refusal(output, fleet.restart_command(seat))
+        reason = fleet.plan_refusal(output, fleet.restart_command(seat), active)
         blocker = fleet.seat_blocker(r)
         if blocker:
             lines.append(seat+' · '+blocker)
@@ -195,6 +195,9 @@ def execute(action,data,output,progress,cancel):
     if not pinned:
         return [f'전용 버전 변경 완료  {target}', '좌석 적용 대기 · 현재 실행 버전은 유지됩니다.',
                 '데몬이 전용 경로로 시작되면 적용됩니다.']
+    if target=='0.178.0' and action!='update':
+        cancel()
+        versions.refresh_launcher(versions.ROOT)
     prefix = '3/3  ' if action=='update' else ''
     progress(prefix+'좌석별 적용 상태 확인 중')
     try:

@@ -6,7 +6,7 @@
 
 # OpenRig Dashboard
 
-**Linux 및 Mac 지원** · Herdr TUI · v2.4.3
+**Linux 및 Mac 지원** · Herdr TUI · v2.4.4
 
 Herdr에서 로컬 OpenRig 팀의 상태와 작업 큐를 확인하고, Lead에게 작업을 맡기거나 팀원을 호출할 수 있는 팝업입니다. 새 워크스페이스를 만들지 않습니다.
 
@@ -276,3 +276,5 @@ herdr config check && herdr server reload-config
 ```sh
 cp -p "$backup" "$cfg" && herdr config check && herdr server reload-config
 ```
+
+Codex 0.178.0에서 기존 대화를 재개할 때 명시적으로 전체 접근을 사용 중인 OpenRig 좌석만 중복된 절대 경로 `--add-dir` 옵션을 생략합니다. 제한된 좌석에서 이 옵션이 감지되면 업데이트를 보류합니다. 실행 파일 자체를 시작할 수 없을 때만 위 호환 처리를 거친 호출에 한해 이전 전용 버전 0.177.4가 있으면 원래 인자로 한 번 실행합니다. 이미 시작된 프로세스나 셸에는 재시도 입력을 보내지 않습니다.

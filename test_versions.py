@@ -90,3 +90,47 @@ class VersionManagementTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class ResumeLauncherTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.wrapper = root / 'bin/codex'
+        self.wrapper.parent.mkdir()
+        versions.atomic_write(self.wrapper, versions.WRAPPER, 0o755)
+        (root/'state.json').write_text('{"active":"0.178.0","previous":"0.177.4"}')
+        for version in ('0.177.4','0.178.0'):
+            binary = root/'releases'/version/'bin/codex'
+            binary.parent.mkdir(parents=True)
+            binary.write_text('#!/bin/sh\necho '+version+'\nprintf "%s\\n" "$@"\n')
+            binary.chmod(0o755)
+        self.active = binary
+        self.args = ['-s','danger-full-access','resume','11111111-1111-4111-8111-111111111111',
+                     '--add-dir','/one two','-C','/work','--add-dir','/work/.git','-c','foo=bar']
+
+    def launch(self, args, session='test@kernel'):
+        return subprocess.check_output([str(self.wrapper)]+args, text=True, stderr=subprocess.PIPE,
+                                       env={'OPENRIG_SESSION_NAME':session}).splitlines()
+
+    def test_only_redundant_roots_removed(self):
+        self.assertEqual(self.launch(self.args), ['0.178.0']+self.args[:4]+['-C','/work','-c','foo=bar'])
+        self.assertEqual(self.launch(self.args,''), ['0.178.0']+self.args)
+        for index,value in [(1,'workspace-write'),(2,'fork'),(3,'invalid'),(5,'relative')]:
+            args = self.args.copy()
+            args[index] = value
+            self.assertEqual(self.launch(args), ['0.178.0']+args)
+
+    def test_exec_failure_only(self):
+        self.active.write_text('#!/bin/sh\nexit 17\n')
+        with self.assertRaises(subprocess.CalledProcessError) as error:
+            self.launch(self.args)
+        self.assertEqual(error.exception.returncode,17)
+        self.active.unlink()
+        self.assertEqual(self.launch(self.args), ['0.177.4']+self.args)
+
+    def test_custom_launcher_preserved(self):
+        self.wrapper.write_text('custom')
+        with self.assertRaises(ValueError):
+            versions.refresh_launcher(self.wrapper.parents[1])
+        self.assertEqual(self.wrapper.read_text(),'custom')
