@@ -121,6 +121,18 @@ class ResumeLauncherTest(unittest.TestCase):
             args[index] = value
             self.assertEqual(self.launch(args), ['0.178.0']+args)
 
+    def test_workspace_keeps_exact_paths_and_approval(self):
+        key = 'sandbox_workspace_write.writable_roots='
+        args = ['-s','workspace-write','-a','on-request','-c',key+'[]']+self.args[2:]
+        actual = self.launch(args)
+        self.assertEqual(actual, ['0.178.0']+args[:5]+[key+'["/one two", "/work/.git"]']+
+                         args[6:8]+['-C','/work','-c','foo=bar'])
+        args[5] = key+'["/custom"]'
+        self.assertEqual(self.launch(args),['0.178.0']+args)
+        args[5] = key+'[]'
+        args[1] = 'read-only'
+        self.assertEqual(self.launch(args),['0.178.0']+args)
+
     def test_exec_failure_only(self):
         self.active.write_text('#!/bin/sh\nexit 17\n')
         with self.assertRaises(subprocess.CalledProcessError) as error:

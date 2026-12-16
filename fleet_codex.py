@@ -182,7 +182,17 @@ def resume_guard(plan):
                 i+1 == len(args) or not os.path.isabs(args[i+1])
                 for i,a in enumerate(args) if a == '--add-dir'):
             return '--add-dir 경로 형식 미확인 · 기존 버전 유지'
-        if (plan.get('settings') or {}).get('effective', {}).get('sandbox') != 'danger-full-access':
+        settings = (plan.get('settings') or {}).get('effective') or {}
+        sandbox = settings.get('sandbox')
+        roots = [x for x in settings.get('config', []) if x.startswith('sandbox_workspace_write.writable_roots=')]
+        supported = sandbox == 'danger-full-access' or (
+            sandbox == 'workspace-write' and roots == ['sandbox_workspace_write.writable_roots=[]'])
+        if not sandbox and settings.get('profile') == 'openrig-auto' and not roots:
+            profile = localrig.HOME/'.codex/openrig-auto.config.toml'
+            lines = profile.read_text().splitlines()
+            supported = ('sandbox_mode = "workspace-write"' in lines
+                         and not any('writable_roots' in line for line in lines))
+        if not supported:
             return '0.178.0 대화 복원과 --add-dir 충돌 · 기존 버전 유지'
         if BIN.read_text() != v.WRAPPER:
             return '전용 실행기 갱신 필요 · 기존 버전 유지'
@@ -199,6 +209,10 @@ def plan_refusal(run, cmd, active=None):
         code = plan.get('code') or '계획 확인 실패'
     except (RuntimeError,ValueError,subprocess.SubprocessError) as exc:
         code = str(exc)[:80]
+    if code=='resume_binding_unverified':
+        return '실행 중인 대화와 저장된 대화의 연결 미확인 · 재시작 보류'
+    if code=='claimed_session':
+        return '외부 세션으로 연결됨 · OpenRig 관리 세션으로 복구 필요'
     if code=='settings_drift':
         return 'settings_drift · 실행 설정 불일치'
     return code

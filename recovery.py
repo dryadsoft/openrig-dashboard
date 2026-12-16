@@ -175,7 +175,7 @@ def unattended_console(row, pid, cancel):
 
 
 def live_codex_identity(row, cancel):
-    """Recheck a stale cached verdict against the pane, ancestry and resume ID."""
+    """Verify the pane, process ancestry and native conversation, even on a fresh verdict."""
     evidence = (row.get('identityVerdict') or {}).get('evidence') or {}
     token = row.get('resumeToken')
     pane = evidence.get('registeredPane')
@@ -191,9 +191,19 @@ def live_codex_identity(row, cancel):
         if panes.splitlines() != [f'{pane} {root}']:
             return False
         argv = localrig.run('ps','-ww','-p',str(pid),'-o','command=',on_wait=cancel).split()
-        if (not argv or os.path.basename(argv[0]) != 'codex' or 'resume' not in argv
-                or argv[argv.index('resume')+1:][:1] != [token]):
+        if not argv or os.path.basename(argv[0]) != 'codex':
             return False
+        if 'resume' in argv:
+            if argv[argv.index('resume')+1:][:1] != [token]:
+                return False
+        else:
+            # A fresh start can have a verified native log binding without a resume argument.
+            plan = localrig.rig('seat','restart',row['canonicalSessionName'],
+                                '--keep-conversation','--plan',on_wait=cancel)
+            if (plan.get('ok') is not True or plan.get('planOnly') is not True
+                    or plan.get('pane') != pane or plan.get('conversationId') != token
+                    or (plan.get('oldProcess') or {}).get('pid') != pid):
+                return False
         parents = dict(line.split() for line in localrig.run(
             'ps','-axo','pid=,ppid=',on_wait=cancel).splitlines() if line.strip())
         current = str(pid)
@@ -267,12 +277,17 @@ def restart_stamp(cancel, summary=None):
             age = (datetime.now(timezone.utc) - observed).total_seconds()
         except (KeyError, TypeError, ValueError, AttributeError):
             block('프로세스 확인 시각 미확인')
-        if age < 0 or (age > 180 and not live_codex_identity(row, cancel)):
+        if age < 0:
+            block('프로세스 확인 시각 오류')
+        if row.get('runtime') == 'codex' and row.get('resumeType') == 'codex_id':
+            if not live_codex_identity(row, cancel):
+                block('현재 대화 재확인 실패 · 실행 명령과 저장된 대화 ID 확인 필요')
+        elif age > 180 and not unattended_console(row, pid, cancel):
             block('프로세스 확인 시각 만료 · 현재 대화 재확인 실패')
         status = localrig.rig('seat', 'status', name, on_wait=cancel)
         typing = status.get('typingGuard') or {}
         if status.get('origin') != 'launched':
-            block('외부에서 시작된 세션')
+            block('외부 세션으로 연결됨 · OpenRig 관리 세션으로 복구 필요')
         if ((status.get('nativeInput') or {}).get('unresolved') != []
                 or typing.get('heldCount') != 0 or typing.get('pending') is not False):
             block('미처리 입력 또는 승인 요청')
@@ -354,3 +369,37 @@ def restart(progress, cancel):
         raise localrig.Notice('재시작 후 데몬 응답을 확인할 수 없습니다')
     lines = recover(progress, cancel, reconcile_workers=False)
     return ['데몬 재시작 완료'] + lines + ['실행 중인 좌석의 Codex 버전은 좌석 적용 메뉴에서 확인하세요']
+
+
+def continuity_report(progress):
+    """Read-only. A running pane alone does not establish a durable resume binding."""
+    localrig.local_only()
+    results = []
+    checked = failed = skipped = 0
+    for row in roster(None).values():
+        if row.get('runtime') != 'codex':
+            continue
+        name = row['canonicalSessionName']
+        if row.get('intentionallyStopped') is True and row.get('sessionStatus') == 'exited':
+            skipped += 1
+            continue
+        progress(name+' 대화 연결 확인 중')
+        checked += 1
+        try:
+            if not row.get('resumeToken') or row.get('restorePolicy') != 'resume_if_possible':
+                reason = '저장된 대화 또는 복구 정책 미확인'
+            elif (row.get('sessionStatus') != 'running' or row.get('startupStatus') != 'ready'
+                  or (row.get('identityVerdict') or {}).get('verdict') != 'verified'):
+                reason = '실행 상태 미확인 · 복구 필요'
+            elif localrig.rig('seat', 'status', name).get('origin') != 'launched':
+                reason = '외부 세션 · OpenRig 관리 세션으로 복구 필요'
+            elif not live_codex_identity(row, None):
+                reason = '현재 대화와 저장 ID 연결 미확인'
+            else:
+                reason = ''
+        except (OSError, ValueError, subprocess.SubprocessError, localrig.Notice):
+            reason = '좌석 조회 실패'
+        failed += bool(reason)
+        results.append(name+' · '+(reason or '대화 ID 일치'))
+    return [f'대화 연결 {checked-failed}/{checked} · 확인 필요 {failed} · 중지 {skipped}',
+            '읽기 전용 · 재실행 및 큐 변경 없음'] + results

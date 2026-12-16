@@ -39,27 +39,56 @@ import sys
 
 def resume_args(args, active):
     # 0.178.0 rejects --add-dir on resume, even for existing directories.
-    # Only omit redundant grants on an explicitly unrestricted OpenRig launch.
     if (active != "0.178.0" or not os.environ.get("OPENRIG_SESSION_NAME")
             or "resume" not in args or "--add-dir" not in args or "--" in args):
         return args
     index = args.index("resume")
-    if (not re.fullmatch(r"[a-fA-F0-9-]{36}", next(iter(args[index+1:]), ""))
-            or args.count("-s") + args.count("--sandbox") != 1
-            or any(a.startswith("--sandbox=") for a in args)
-            or not any(args[i:i+2] in (["-s", "danger-full-access"],
-                                      ["--sandbox", "danger-full-access"]) for i in range(index))):
+    if (index+1 >= len(args) or not re.fullmatch(
+            r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}", args[index+1])
+            or any(a.startswith(("--sandbox=", "--add-dir=")) for a in args)
+            or "--add-dir" in args[:index]):
         return args
+    modes = [args[i+1] for i in range(index) if args[i] in ("-s", "--sandbox")]
+    if len(modes) != args.count("-s") + args.count("--sandbox"):
+        return args
+    key = "sandbox_workspace_write.writable_roots="
+    configs = [a for a in args if a.startswith(key)]
+    profile = any(args[i:i+2] == ["-p","openrig-auto"] for i in range(index))
+    workspace = modes == ["workspace-write"] or (not modes and profile)
+    if workspace:
+        # Preserve the launcher's original policy. Only translate OpenRig's
+        # empty envelope or the known workspace profile, never custom roots.
+        if configs != [key+"[]"] and not (profile and not configs and not modes):
+            return args
+        if not modes:
+            home = Path(os.environ.get("CODEX_HOME") or Path.home()/".codex")
+            try:
+                lines = (home/"openrig-auto.config.toml").read_text().splitlines()
+            except OSError:
+                return args
+            if ('sandbox_mode = "workspace-write"' not in lines
+                    or any("writable_roots" in line for line in lines)):
+                return args
+    elif modes != ["danger-full-access"]:
+        return args
+    roots = []
     result = args[:index+2]
     i = index+2
     while i < len(args):
         if args[i] == "--add-dir":
             if i+1 >= len(args) or not os.path.isabs(args[i+1]):
                 return args
+            roots.append(args[i+1])
             i += 2
         else:
             result.append(args[i])
             i += 1
+    if workspace:
+        setting = key + json.dumps(roots,ensure_ascii=False)
+        if configs:
+            result[result.index(configs[0])] = setting
+        else:
+            result[index:index] = ["-c",setting]
     return result
 
 
@@ -242,7 +271,9 @@ def refresh_launcher(root):
         current = path.read_bytes()
         if current == WRAPPER.encode():
             return
-        if hashlib.sha256(current).hexdigest() != "e6755fac03408883df4f883b43fca85a45701dbc38c4cbca0989591bc822e0e8":
+        if hashlib.sha256(current).hexdigest() not in {
+                "e6755fac03408883df4f883b43fca85a45701dbc38c4cbca0989591bc822e0e8",
+                "5a0741afc1a9a40facee833873da8c56e5f74c937968296e178c22914d1cc95d"}:
             raise ValueError("사용자 지정 실행기 유지 · 호환성 확인 필요")
         atomic_write(path, WRAPPER, 0o755)
 

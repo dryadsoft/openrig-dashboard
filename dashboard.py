@@ -893,6 +893,8 @@ def management_panel(win,dedicated=False):
                     if confirm(title,['이 장비의 데몬과 Kernel, Lead를 복구합니다.',
                                       '실행 중인 좌석은 유지합니다.']):
                         result=recovery.recover(progress,cancel)
+                elif action=='continuity':
+                    result=recovery.continuity_report(progress)
                 elif action=='diagnose':
                     result=mg.diagnose(data,fleet.output,progress)
                 elif action=='restart':

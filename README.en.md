@@ -6,11 +6,13 @@
 
 # OpenRig Dashboard
 
-**Linux & macOS** · Herdr TUI · v2.4.6
+**Linux & macOS** · Herdr TUI · v2.4.7
 
 Open a popup in Herdr to inspect local OpenRig teams, check the queue, assign work to a Lead, and wake idle workers. Each installation manages the computer it runs on. No SSH connection or central server is required. The dashboard interface is in Korean.
 
 ## Recovery and version management
+
+Use **재부팅 전 대화 점검** before shutdown to compare managed Codex processes and saved conversations. This read-only check skips intentionally stopped seats and cannot guarantee a cold boot. For supported 0.178.0 workspace-write resumes the launcher translates absolute additional directories to writable roots without changing the sandbox or approval mode. Custom root lists are left untouched.
 
 Press **B** from the dashboard or recovery menu to review blocked items across all local seats, including Kernel. Enter opens details. Resume records evidence, moves work to in-progress and requests an owner notification. Close records no further action. Both require a reason and Y confirmation. Confirmed requests run in the local operator-human@kernel session after identity verification. Neither approves hooks nor restarts the daemon.
 
@@ -276,4 +278,4 @@ In the same terminal, restore the backup from step 4. You can still use the comm
 cp -p "$backup" "$cfg" && herdr config check && herdr server reload-config
 ```
 
-For Codex 0.178.0 resumes, the OpenRig launcher omits redundant absolute `--add-dir` arguments only for explicitly unrestricted seats. Updates pause for restricted seats using these arguments. If the adjusted executable cannot start, the launcher tries the previous 0.177.4 release once with the original arguments when available. It never replays input into a shell or a started process.
+For Codex 0.178.0 resumes, the OpenRig launcher omits redundant absolute `--add-dir` arguments only for explicitly unrestricted seats. Updates pause for unsupported combinations of these arguments. If the adjusted executable cannot start, the launcher tries the previous 0.177.4 release once with the original arguments when available. It never replays input into a shell or a started process.

@@ -194,6 +194,30 @@ class RecoveryTests(unittest.TestCase):
             with self.assertRaisesRegex(r.localrig.Notice,'미처리 입력'):
                 r.restart_stamp(None)
 
+    def test_fresh_identity_does_not_hide_different_conversation(self):
+        row = self.restart_fixture()
+        row.update(runtime='codex',resumeType='codex_id')
+        row['identityVerdict']['evidence'] = dict(registeredPane='%5',observedPanePid=10,observedPid=123)
+        with patch.object(r.localrig,'run',side_effect=['%5 10','codex resume other']):
+            with self.assertRaisesRegex(r.localrig.Notice,'현재 대화 재확인 실패'):
+                r.restart_stamp(None)
+        for token,expected in [('original',True),('other',False)]:
+            self.api.return_value = dict(ok=True,planOnly=True,conversationId=token,pane='%5',oldProcess={'pid':123})
+            with patch.object(r.localrig,'run',side_effect=['%5 10','codex','123 10']):
+                self.assertEqual(r.live_codex_identity(row,None),expected)
+                self.assertIn('--plan',self.api.call_args.args)
+
+    def test_continuity_flags_claimed_even_when_ready(self):
+        row = self.restart_fixture()
+        row.update(runtime='codex',resumeType='codex_id')
+        self.api.return_value['origin']='claimed'
+        with patch.object(r,'live_codex_identity',return_value=True):
+            result = r.continuity_report(Mock())
+            self.assertIn('0/1',result[0])
+            self.assertIn('외부 세션',result[-1])
+            self.api.return_value['origin']='launched'
+            self.assertIn('1/1',r.continuity_report(Mock())[0])
+
     def test_stale_identity_needs_live_matching_process_and_conversation(self):
         row = self.restart_fixture()
         row.update(runtime='codex',resumeType='codex_id')
