@@ -772,8 +772,11 @@ def management_panel(win,dedicated=False):
                 elif action=='diagnose':
                     result=mg.diagnose(data,fleet.output,progress)
                 elif action=='restart':
-                    if confirm(title,['이 장비의 OpenRig 연결이 일시 중단됩니다.',
-                                      '작업 또는 입력이 감지되면 재시작을 보류합니다.',
+                    progress('재시작 가능 여부 확인 중 · 변경 없음')
+                    summary=[]
+                    recovery.restart_stamp(cancel,summary)
+                    if confirm(title,summary+['이 장비의 OpenRig 연결이 일시 중단됩니다.',
+                                      '진행 중인 작업과 입력·승인 대기는 재시작을 막습니다.',
                                       '기존 좌석은 이전 버전으로 남을 수 있습니다.',
                                       '복구 후 미적용 좌석을 별도로 업데이트하세요.']):
                         result=recovery.restart(progress,cancel)
@@ -798,7 +801,8 @@ def management_panel(win,dedicated=False):
                 refresh=True
             except (Notice,RuntimeError,ValueError,OSError,KeyError,subprocess.SubprocessError) as exc:
                 reason=str(exc) if isinstance(exc,(Notice,RuntimeError,ValueError)) else type(exc).__name__
-                result=['처리 결과 확인 필요',reason[:160]]
+                label='데몬 재시작 보류' if action=='restart' and isinstance(exc,Notice) else '처리 결과 확인 필요'
+                result=[label,reason[:240]]
                 refresh=True
             finally:
                 c.flushinp()

@@ -144,3 +144,69 @@ class RecoveryTests(unittest.TestCase):
             ('124 node 0 0','menu\n[kernel] topology',False)]:
             with patch.object(r.localrig,'run',side_effect=[pane,screen]):
                 self.assertEqual(r.unattended_console(row,123,None),expected)
+
+    def test_restart_preserves_pending_deliveries(self):
+        row = self.restart_fixture()
+        row.update(hasAssignedWork=True, assignedWorkCount=10, pendingWorkCount=10)
+        queue = [dict(state='pending', qitemId=str(i), destinationSession='dev-lead@team')
+                 for i in range(26)]
+        with patch.object(r.localrig,'queue',return_value=queue), \
+             patch.object(r.localrig,'run') as run, patch.object(r,'recover',return_value=[]):
+            lines = []
+            r.restart_stamp(None, lines)
+            self.assertIn('26건 보존', lines[0])
+            r.restart(Mock(), lambda:None)
+            run.assert_called_once_with('systemctl','--user','restart','openrig-daemon.service',timeout=150)
+            self.assertTrue(all(item['state']=='pending' for item in queue))
+
+    def test_restart_rejects_non_pending_and_prompts_with_reason(self):
+        self.restart_fixture()
+        for item,reason in [
+            (dict(state='in-progress'),'진행 중'),
+            (dict(state='blocked',blockedOn='external:codex-hook-review'),'codex-hook-review'),
+            (dict(state='pending',humanQuestions=['confirm']),'승인'),
+            (dict(state='pending',claimedAt='now'),'담당'),
+            (dict(state='unknown'),'미확인')]:
+            item.update(destinationSession='advisor-lead@kernel', qitemId='q-1')
+            with patch.object(r.localrig,'queue',return_value=[item]),patch.object(r.localrig,'run') as run:
+                with self.assertRaisesRegex(r.localrig.Notice,'advisor-lead@kernel.*'+reason+'.*q-1'):
+                    r.restart(Mock(),lambda:None)
+                run.assert_not_called()
+
+    def test_restart_blocks_claim_during_checks(self):
+        self.restart_fixture()
+        with patch.object(r.localrig,'queue',side_effect=[[{'state':'pending'}]]*3+[[{'state':'in-progress'}]]), \
+             patch.object(r.localrig,'run') as run:
+            with self.assertRaisesRegex(r.localrig.Notice,'진행 중'):
+                r.restart(Mock(),lambda:None)
+            run.assert_not_called()
+
+    def test_pending_does_not_hide_input_or_work(self):
+        row = self.restart_fixture()
+        row.update(hasAssignedWork=True,assignedWorkCount=1,pendingWorkCount=1)
+        with patch.object(r.localrig,'queue',return_value=[{'state':'pending'}]):
+            for change in (dict(arbitratedNeedsInput=True),dict(needsAttention=True),
+                           dict(terminalActive=True),dict(inProgressWorkCount=1),
+                           dict(activityState={'activity':'working','needsInput':{'count':1}})):
+                with patch.dict(row,change),self.assertRaisesRegex(r.localrig.Notice,'dev.lead@team'):
+                    r.restart_stamp(None)
+            self.api.return_value['nativeInput']['unresolved']=['request']
+            with self.assertRaisesRegex(r.localrig.Notice,'미처리 입력'):
+                r.restart_stamp(None)
+
+    def test_stale_identity_needs_live_matching_process_and_conversation(self):
+        row = self.restart_fixture()
+        row.update(runtime='codex',resumeType='codex_id')
+        row['identityVerdict'].update(observedAt='2000-01-01T00:00:00Z',
+                                      evidence=dict(registeredPane='%5',observedPanePid=10,observedPid=123))
+        for pane,cmd,tree,expected in [
+            ('%5 10','/bin/codex resume original','123 11\n11 10',True),
+            ('%5 10','codex resume other','123 10',False),
+            ('%5 10','codex resume original','123 15',False),
+            ('%6 10','codex resume original','123 10',False)]:
+            with patch.object(r.localrig,'run',side_effect=[pane,cmd,tree]):
+                if expected:
+                    self.assertTrue(r.restart_stamp(None))
+                else:
+                    with self.assertRaisesRegex(r.localrig.Notice,'재확인 실패'):
+                        r.restart_stamp(None)

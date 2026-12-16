@@ -6,11 +6,13 @@
 
 # OpenRig Dashboard
 
-**Linux & macOS** · Herdr TUI · v2.4.1
+**Linux & macOS** · Herdr TUI · v2.4.2
 
 Open a popup in Herdr to inspect local OpenRig teams, check the queue, assign work to a Lead, and wake idle workers. Each installation manages the computer it runs on. No SSH connection or central server is required. The dashboard interface is in Korean.
 
 ## Recovery and version management
+
+Daemon restart checks the full local queue and seat state before confirmation and again before restart. Unclaimed pending deliveries remain queued. Active or blocked work, unresolved prompts and uncertain seat state prevent restart and show the reason.
 
 Press **M** in the dashboard, even if seat discovery failed. Run `sh start.sh manage` from the installation folder to open management directly. **R** refreshes the list. **Enter** selects an action and **Y** confirms changes. Use PgUp and PgDn for long results.
 

@@ -174,21 +174,77 @@ def unattended_console(row, pid, cancel):
     return screen.rstrip().endswith('\n[kernel] topology')
 
 
-def restart_stamp(cancel):
+def live_codex_identity(row, cancel):
+    """Recheck a stale cached verdict against the pane, ancestry and resume ID."""
+    evidence = (row.get('identityVerdict') or {}).get('evidence') or {}
+    token = row.get('resumeToken')
+    pane = evidence.get('registeredPane')
+    root = evidence.get('observedPanePid')
+    pid = evidence.get('observedPid')
+    if (row.get('runtime') != 'codex' or row.get('resumeType') != 'codex_id'
+            or not token or not pane or not root or not pid):
+        return False
+    try:
+        target = '=' + row['canonicalSessionName']
+        panes = localrig.run('tmux','list-panes','-s','-t',target,'-F',
+                             '#{pane_id} #{pane_pid}',on_wait=cancel)
+        if panes.splitlines() != [f'{pane} {root}']:
+            return False
+        argv = localrig.run('ps','-ww','-p',str(pid),'-o','command=',on_wait=cancel).split()
+        if (not argv or os.path.basename(argv[0]) != 'codex' or 'resume' not in argv
+                or argv[argv.index('resume')+1:][:1] != [token]):
+            return False
+        parents = dict(line.split() for line in localrig.run(
+            'ps','-axo','pid=,ppid=',on_wait=cancel).splitlines() if line.strip())
+        current = str(pid)
+        for _ in range(16):
+            if current == str(root):
+                return True
+            current = parents[current]
+    except (OSError, subprocess.SubprocessError, KeyError, ValueError):
+        return False
+    return False
+
+
+def pending_only(items):
+    """Queued deliveries survive daemon restart. Never change ownership or state."""
+    for item in items:
+        state = item.get('state')
+        if state == 'pending' and not any(item.get(k) for k in
+                ('blockedOn','humanQuestions','claimedAt')):
+            continue
+        name = item.get('destinationSession') or '대상 미확인'
+        reason = {'in-progress':'작업 진행 중', 'blocked':'작업 보류',
+                  'pending':'입력·승인 또는 담당 상태 확인 필요'}.get(state,'큐 상태 미확인')
+        if item.get('blockedOn'):
+            reason += ' · '+str(item['blockedOn'])[:96]
+        raise localrig.Notice(f"{name} · {reason} · {item.get('qitemId','ID 미확인')}")
+    return len(items)
+
+
+def restart_stamp(cancel, summary=None):
     localrig.local_only(on_wait=cancel)
-    if localrig.queue(on_wait=cancel):
-        raise localrig.Notice('처리 중인 큐 항목이 있어 재시작을 보류했습니다')
+    pending_only(localrig.queue(on_wait=cancel))
     rows = roster(cancel)
     if not rows:
         raise localrig.Notice('좌석 목록을 확인할 수 없습니다')
     stamp = {}
     for key, row in rows.items():
         name = row['canonicalSessionName']
-        blocked = localrig.Notice(name + ' · 작업·입력 또는 세션 상태를 확인하세요')
-        if (row.get('hasAssignedWork') is not False or row.get('needsAttention') is not False
-                or row.get('heldReason') or any(row.get(k) != 0 for k in
-                ('pendingWorkCount','inProgressWorkCount','assignedWorkCount','blockedWorkCount'))):
-            raise blocked
+
+        def block(reason):
+            raise localrig.Notice(name+' · '+reason)
+
+        if row.get('inProgressWorkCount') != 0:
+            block('진행 중인 작업 또는 진행 상태 미확인')
+        if row.get('blockedWorkCount') != 0 or row.get('heldReason'):
+            block('보류된 작업 또는 좌석 잠금')
+        if row.get('needsAttention') is not False or row.get('arbitratedNeedsInput'):
+            block('입력·승인 또는 시작 상태 확인 필요')
+        count = row.get('assignedWorkCount')
+        if (type(count) is not int or count < 0 or count != row.get('pendingWorkCount')
+                or row.get('hasAssignedWork') is not bool(count)):
+            block('배정 건수와 대기 건수 불일치')
         if row['sessionStatus'] == 'exited' and row.get('intentionallyStopped') is True:
             stamp[key] = (row['nodeId'], 'stopped')
             continue
@@ -197,25 +253,34 @@ def restart_stamp(cancel):
         pid = (verdict.get('evidence') or {}).get('observedPid')
         if (row['sessionStatus'] != 'running' or row.get('startupStatus') != 'ready'
                 or row.get('intentionallyStopped') is not False or verdict.get('verdict') != 'verified'
-                or not pid or (activity.get('needsInput') or {}).get('count') != 0
-                or activity.get('backgroundWork')):
-            raise blocked
+                or not pid):
+            block('실행 상태 또는 프로세스 신원 미확인')
+        if (activity.get('needsInput') or {}).get('count') != 0:
+            block('입력·승인 상태 확인 필요')
+        if activity.get('backgroundWork'):
+            block('백그라운드 작업 진행 중')
         if ((row.get('terminalActive') is not False or activity.get('activity') != 'idle-at-prompt')
                 and not unattended_console(row, pid, cancel)):
-            raise blocked
+            block('터미널 사용 중 또는 유휴 상태 미확인')
         try:
             observed = datetime.fromisoformat(verdict['observedAt'].replace('Z', '+00:00'))
             age = (datetime.now(timezone.utc) - observed).total_seconds()
         except (KeyError, TypeError, ValueError, AttributeError):
-            raise blocked
-        if not 0 <= age <= 180:
-            raise blocked
+            block('프로세스 확인 시각 미확인')
+        if age < 0 or (age > 180 and not live_codex_identity(row, cancel)):
+            block('프로세스 확인 시각 만료 · 현재 대화 재확인 실패')
         status = localrig.rig('seat', 'status', name, on_wait=cancel)
         typing = status.get('typingGuard') or {}
-        if (status.get('origin') != 'launched' or (status.get('nativeInput') or {}).get('unresolved') != []
+        if status.get('origin') != 'launched':
+            block('외부에서 시작된 세션')
+        if ((status.get('nativeInput') or {}).get('unresolved') != []
                 or typing.get('heldCount') != 0 or typing.get('pending') is not False):
-            raise blocked
+            block('미처리 입력 또는 승인 요청')
         stamp[key] = (row['nodeId'], pid, row.get('resumeToken'), activity.get('seq'))
+    # Work can be claimed while individual processes are being inspected.
+    pending = pending_only(localrig.queue(on_wait=cancel))
+    if summary is not None:
+        summary.append(f'진행 중 0건 · 단순 대기 {pending}건 보존')
     return stamp
 
 
