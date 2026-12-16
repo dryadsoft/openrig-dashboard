@@ -450,19 +450,19 @@ class BlockedItems(unittest.TestCase):
     def test_remote_rejected(self):
         self.local.side_effect = p.Notice('remote')
         with self.assertRaises(p.Notice):
-            p.handle_blocked(self.row,'close','reason')
+            p.apply_blocked(self.row,'close','reason')
         self.cli.assert_not_called()
 
     def test_resume_records_decision_and_reads_back(self):
         self.cli.side_effect = [self.row, {}, dict(self.row,state='in-progress')]
-        self.assertIn('진행 중',p.handle_blocked(self.row,'resume','확인 완료'))
+        self.assertIn('진행 중',p.apply_blocked(self.row,'resume','확인 완료'))
         self.assertEqual(self.cli.call_args_list[1].args,
                          ('queue','resolve',self.row['qitemId'],'--decision','확인 완료'))
         self.assertEqual(self.cli.call_args.args, ('queue','show',self.row['qitemId']))
 
     def test_close_is_conditional(self):
         self.cli.side_effect = [self.row, {}, dict(self.row,state='done',closureReason='no-follow-on')]
-        self.assertIn('종료 확인',p.handle_blocked(self.row,'close','후속 없음'))
+        self.assertIn('종료 확인',p.apply_blocked(self.row,'close','후속 없음'))
         self.assertEqual(self.cli.call_args_list[1].args,
                          ('queue','update',self.row['qitemId'],'--expect-state','blocked',
                           '--state','done','--closure-reason','no-follow-on','--resolution','후속 없음'))
@@ -473,20 +473,20 @@ class BlockedItems(unittest.TestCase):
             self.cli.reset_mock()
             self.cli.return_value = dict(self.row,**changes)
             with self.assertRaises(p.Notice):
-                p.handle_blocked(self.row,'close','완료')
+                p.apply_blocked(self.row,'close','완료')
             self.cli.assert_called_once_with('queue','show',self.row['qitemId'])
 
     def test_missing_reason_or_queue_dependency(self):
         with self.assertRaises(p.Notice):
-            p.handle_blocked(self.row,'close',' ')
+            p.apply_blocked(self.row,'close',' ')
         with self.assertRaises(p.Notice):
-            p.handle_blocked(dict(self.row,blockedOn='qitem-child'),'resume','test')
+            p.apply_blocked(dict(self.row,blockedOn='qitem-child'),'resume','test')
         self.cli.assert_not_called()
 
     def test_unconfirmed_result_never_retried(self):
         self.cli.side_effect = [self.row, {}, self.row]
         with self.assertRaises(p.Notice):
-            p.handle_blocked(self.row,'close','test')
+            p.apply_blocked(self.row,'close','test')
         self.assertEqual(self.cli.call_count,3)
 
     @patch.object(d.c,'flushinp')
@@ -500,6 +500,53 @@ class BlockedItems(unittest.TestCase):
         self.assertEqual(d.blocked_detail(win,self.row),'')
         self.assertIn('종료',ask.call_args.args[1])
         self.cli.assert_not_called()
+
+
+
+    def test_operator_identity_must_match_local_node(self):
+        identity = dict(sessionName=p.OPERATOR, logicalId='operator.human', rigName='kernel', nodeId='node')
+        request = dict(action='close', row=self.row, note='완료', node='node')
+        for field in identity:
+            self.cli.return_value = {'identity':dict(identity, **{field:'different'})}
+            with self.assertRaisesRegex(p.Notice,'신원 불일치'):
+                p.operator_request(request)
+            self.cli.assert_called_once_with('whoami')
+            self.cli.reset_mock()
+
+    def test_operator_refuses_unverified_session(self):
+        self.cli.return_value = [dict(canonicalSessionName=p.OPERATOR,identityVerdict={'verdict':'mismatch'})]
+        with patch.object(p,'run') as run:
+            with self.assertRaises(p.Notice):
+                p.handle_blocked(self.row,'close','test')
+            run.assert_not_called()
+
+    def test_operator_passes_user_input_as_data(self):
+        self.cli.return_value = [dict(canonicalSessionName=p.OPERATOR,rigName='kernel',logicalId='operator.human',
+                                     nodeKind='infrastructure',runtime='terminal',sessionStatus='running',
+                                     startupStatus='ready',identityVerdict={'verdict':'verified'},nodeId='node')]
+        note = '후속 없음 $(echo test) #{pane_id}'
+        def dispatch(*cmd, **kwargs):
+            self.assertEqual(cmd[:4], ('tmux','run-shell','-t','=operator-human@kernel:'))
+            self.assertNotIn(note,cmd[-1])
+            folder = p.Path(p.shlex.split(cmd[-1])[3])
+            request = p.json.loads((folder/'request').read_text())
+            self.assertEqual(request,dict(action='close',node='node',row=self.row,note=note))
+            (folder/'result').write_text('{"message":"ok"}')
+        with patch.object(p,'run',side_effect=dispatch):
+            self.assertEqual(p.handle_blocked(self.row,'close',note),'ok')
+
+    def test_verified_operator_closes_and_verifies(self):
+        identity = dict(sessionName=p.OPERATOR, logicalId='operator.human', rigName='kernel', nodeId='node')
+        self.cli.side_effect = [{'identity':identity}, self.row, {}, dict(self.row,state='done',closureReason='no-follow-on')]
+        result = p.operator_request(dict(action='close', row=self.row, note='완료', node='node'))
+        self.assertIn('종료 확인',result)
+
+    def test_refusal_code_visible_without_body(self):
+        failure = p.subprocess.CalledProcessError(1,'rig',output='{"error":"qitem_state_changed","message":"private"}')
+        self.cli.side_effect = [self.row,failure]
+        with self.assertRaisesRegex(p.Notice,'qitem_state_changed') as caught:
+            p.apply_blocked(self.row,'close','test')
+        self.assertNotIn('private',str(caught.exception))
 
 
 if __name__=='__main__': unittest.main()

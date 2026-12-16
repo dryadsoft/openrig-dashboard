@@ -2,7 +2,10 @@
 import json
 import os
 import re
+import shlex
 import shutil
+import sys
+import tempfile
 import subprocess
 import time
 from pathlib import Path
@@ -155,7 +158,7 @@ def blocked_snapshot(row):
     return tuple(row[k] for k in fields)
 
 
-def handle_blocked(row, action, note):
+def apply_blocked(row, action, note):
     item_id = row['qitemId']
     note = note.strip()
     if not note or len(note) > 2000:
@@ -173,10 +176,18 @@ def handle_blocked(row, action, note):
     # A timed-out request may already have committed. Never retry a write.
     try:
         response = rig('queue', *args)
-        if not isinstance(response, dict) or response.get('ok') is False:
+        if isinstance(response, dict) and response.get('ok') is False:
             raise Notice('OpenRig 처리 거부 · 큐 상태를 확인하세요')
         current = queue_item(item_id)
-    except (ValueError, OSError, subprocess.SubprocessError, Notice) as exc:
+    except subprocess.CalledProcessError as exc:
+        try:
+            code = json.loads(exc.stdout or '{}').get('error')
+        except (ValueError, AttributeError):
+            code = None
+        if isinstance(code, str) and re.fullmatch(r'[a-zA-Z_0-9-]{1,64}', code):
+            raise Notice('OpenRig 처리 거부 · '+code) from exc
+        raise Notice('처리 결과 미확인 · 큐를 다시 확인하세요') from exc
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
         raise Notice('처리 결과 미확인 · 재시도 전 큐를 확인하세요') from exc
     if action == 'resume' and current.get('state') == 'in-progress':
         return '보류 해제 · 진행 중으로 전환 · 작업 종료 전까지 재시작 보류'
@@ -184,3 +195,69 @@ def handle_blocked(row, action, note):
             and current.get('closureReason') == 'no-follow-on'):
         return '종료 확인 · 후속 작업 없음'
     raise Notice('처리 후 예상 상태와 다릅니다 · 큐를 다시 확인하세요')
+
+
+OPERATOR = 'operator-human@kernel'
+
+
+def operator_node():
+    local_only()
+    rows = [r for r in rig('ps', '--nodes', '-A', '--full')
+            if r.get('canonicalSessionName') == OPERATOR]
+    if len(rows) == 1:
+        r = rows[0]
+        if (r.get('logicalId') == 'operator.human' and r.get('rigName') == 'kernel'
+                and r.get('nodeKind') == 'infrastructure' and r.get('runtime') == 'terminal'
+                and r.get('sessionStatus') == 'running' and r.get('startupStatus') == 'ready'
+                and (r.get('identityVerdict') or {}).get('verdict') == 'verified'
+                and r.get('nodeId')):
+            return r['nodeId']
+    raise Notice('operator-human@kernel 연결 확인 필요 · 큐 변경 안 함')
+
+
+def operator_request(request):
+    local_only()
+    identity = rig('whoami')['identity']
+    if (identity.get('sessionName') != OPERATOR or identity.get('logicalId') != 'operator.human'
+            or identity.get('rigName') != 'kernel' or not request.get('node')
+            or identity.get('nodeId') != request['node']):
+        raise Notice('운영 좌석 신원 불일치 · 큐 변경 안 함')
+    row = request['row']
+    if request['action'] == 'check':
+        if blocked_snapshot(queue_item(row['qitemId'])) != blocked_snapshot(row):
+            raise Notice('보류 상태 변경')
+        return '운영 좌석 및 보류 항목 확인'
+    return apply_blocked(row, request['action'], request['note'])
+
+
+def handle_blocked(row, action, note):
+    # Herdr has no seat identity. Use the actual human terminal's tmux
+    # environment without typing into its foreground app or exporting tokens.
+    request = dict(node=operator_node(), row=dict(zip(
+        ('qitemId','tsUpdated','destinationSession','blockedOn'), blocked_snapshot(row))),
+        action=action, note=note)
+    request['row']['state'] = 'blocked'
+    with tempfile.TemporaryDirectory(prefix='openrig-queue-', dir='/tmp') as tmp:
+        folder = Path(tmp)
+        (folder/'request').write_text(json.dumps(request))
+        command = shlex.join([sys.executable, '-I', str(Path(__file__).resolve()), tmp])
+        try:
+            run('tmux', 'run-shell', '-t', '='+OPERATOR+':',
+                command.replace('#','##')+' >/dev/null 2>&1 || true', timeout=45)
+            result = json.loads((folder/'result').read_text())
+        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+            raise Notice('운영 좌석 응답 미확인 · 다시 처리하기 전에 큐를 확인하세요') from exc
+    if 'error' in result:
+        raise Notice(result['error'])
+    return result['message']
+
+
+if __name__ == '__main__':
+    folder = Path(sys.argv[1])
+    try:
+        result = {'message': operator_request(json.loads((folder/'request').read_text()))}
+    except Notice as exc:
+        result = {'error': str(exc)}
+    except (KeyError, ValueError, OSError, subprocess.SubprocessError):
+        result = {'error': '운영 좌석 또는 큐 확인 실패 · 새로고침하세요'}
+    (folder/'result').write_text(json.dumps(result))

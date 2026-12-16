@@ -734,7 +734,7 @@ def blocked_detail(win, row):
                   else '이 항목을 완료 처리합니다. 재개 요청은 보내지 않습니다.')
         win.pending.clear()
         c.flushinp()
-        if ask(win, label, '\n'.join([effect, *lines[:4], '처리 근거  '+note])):
+        if ask(win, label, '\n'.join([effect, '처리 좌석  '+policy.OPERATOR, *lines[:4], '처리 근거  '+note])):
             return policy.handle_blocked(row, action, note)
 
 
@@ -779,7 +779,10 @@ def blocked_panel(win):
                 if row.get('state') != 'blocked':
                     message = '이미 변경된 항목입니다.'
                 else:
-                    message = blocked_detail(win, row)
+                    try:
+                        message = blocked_detail(win, row)
+                    except Notice as exc:
+                        message = str(exc)
                 refresh = True
     finally:
         win.timeout(250)
