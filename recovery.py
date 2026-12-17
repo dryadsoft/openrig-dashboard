@@ -416,19 +416,47 @@ def session_rows():
                   key=lambda r: (r.get('sessionStatus') == 'running', r['canonicalSessionName']))
 
 
-def session_identity(row):
+def session_identity(row, *, batch=False):
+    # tmux redraws advance the sampling sequence even across identical idle prompts.
+    stamp = ('seq', (row.get('activityState') or {}).get('seq'))
+    hook = row.get('agentActivity') or {}
+    event = tuple(hook.get(k) for k in ('generation','turnId','eventSeq','eventAt'))
+    if (batch and hook.get('rawEvent') == 'Stop' and hook.get('evidenceSource') == 'runtime_hook'
+            and hook.get('reason') != 'generation_mismatch' and all(event)):
+        stamp = ('stop', *event)
     evidence = (row.get('identityVerdict') or {}).get('evidence') or {}
     return (row['rigId'], row['nodeId'], row['canonicalSessionName'], row.get('sessionStartedAt'),
             row.get('sessionStatus'), row.get('resumeToken'), evidence.get('registeredPane'),
-            evidence.get('observedPid'), (row.get('activityState') or {}).get('seq'))
+            evidence.get('observedPid'), stamp)
 
 
-def session_plan(selected):
+def idle_tile(name):
+    """Only an unattended OpenRig tile in Herdr may stay attached during batch stop."""
+    clients = localrig.run('tmux','list-clients','-t','='+name,'-F',
+                           '#{client_session} #{client_pid} #{client_activity}').splitlines()
+    if not clients:
+        return ()
+    if len(clients) == 1:
+        session, pid, stamp = clients[0].split()
+        if session == name and pid.isdigit() and 0 < int(stamp) <= time.time()-900:
+            parent = localrig.run('ps','-p',pid,'-o','ppid=').strip()
+            owner, command = localrig.run('ps','-ww','-p',parent,'-o','ppid=,command=').split(None,1)
+            args = command.split()
+            if (os.path.basename(args[0]) == 'sh' and args[-3:-1] == ['openrig-tile',name]
+                    and os.path.basename(args[-1]) == 'tmux'
+                    and os.path.basename(localrig.run('ps','-p',owner,'-o','comm=').strip()) == 'herdr'):
+                return (pid, stamp, parent, owner)
+    raise localrig.Notice('터미널 접속 또는 최근 입력 감지')
+
+
+def session_plan(selected, *, tile=None):
     """Check the exact local seat again, including jobs outside the dashboard filter."""
     localrig.local_only()
     name = selected['canonicalSessionName']
     row = roster(None).get((selected['rigName'], selected['logicalId']))
-    if (not row or row.get('runtime') != 'codex' or session_identity(row) != session_identity(selected)
+    batch = tile is not None
+    if (not row or row.get('runtime') != 'codex'
+            or session_identity(row, batch=batch) != session_identity(selected, batch=batch)
             or not name or name.startswith('-') or os.getenv('OPENRIG_SESSION_NAME') == name):
         raise localrig.Notice('세션 변경 또는 현재 세션 · 목록을 갱신하세요')
     if (row.get('assignedWorkCount') != 0 or row.get('inProgressWorkCount') != 0
@@ -466,7 +494,7 @@ def session_plan(selected):
         raise localrig.Notice('실행 중이거나 유휴 상태 미확인 · 종료 보류')
     panes = localrig.run('tmux','list-panes','-s','-t','='+name,'-F',
                          '#{session_attached} #{pane_in_mode} #{pane_dead}').splitlines()
-    if panes != ['0 0 0']:
+    if panes != (['1 0 0'] if tile else ['0 0 0']):
         raise localrig.Notice('터미널 연결 또는 여러 창 감지 · 종료 보류')
     if not live_codex_identity(row,None):
         raise localrig.Notice('현재 대화와 저장 ID 연결 미확인 · 종료 보류')
@@ -475,16 +503,107 @@ def session_plan(selected):
     if (not prompts or prompts[-1] not in ('›','› Ask Codex to do anything')
             or 'esc to interrupt' in screen.lower() or 'background terminal' in screen.lower()):
         raise localrig.Notice('빈 입력창 확인 실패 · 종료 보류')
+    if tile is not None and idle_tile(name) != tile:
+        raise localrig.Notice('터미널 연결 변경 · 종료 보류')
     return 'stop'
 
 
-def end_session(row, action):
-    if action not in ('clean','stop') or session_plan(row) != action:
+
+def demand_root():
+    return localrig.HOME/'.local/share/openrig/on-demand'
+
+
+def demand_identity(row):
+    import hashlib
+    if (row.get('runtime') != 'codex' or row.get('restorePolicy') != 'resume_if_possible'
+            or row.get('resumeType') != 'codex_id' or not row.get('resumeToken')):
+        raise localrig.Notice('대화 복원 정보 미확인')
+    return [row['rigId'], row['nodeId'], row['logicalId'], row['cwd'],
+            hashlib.sha256(row['resumeToken'].encode()).hexdigest()]
+
+
+def demand_record(row):
+    import re
+    name = row['canonicalSessionName']
+    team = row['rigName']
+    if (not re.fullmatch(r'dev-[a-z0-9_-]+@[a-z][a-z0-9_-]*',name)
+            or name.split('@')[1] != team or team in ('kernel','coordination')
+            or 'lead' in name.split('@')[0]):
+        raise localrig.Notice('자동 호출 대상이 아닌 좌석')
+    path = demand_root()/(name+'.json')
+    if not path.is_file() or path.is_symlink():
+        raise localrig.Notice('기존 자동 호출 등록 없음')
+    state = json.loads(path.read_text())
+    if (state.get('phase') not in ('armed','awake','cancelled','stopped')
+            or state.get('id') != demand_identity(row) or not state.get('item')):
+        raise localrig.Notice('자동 호출 기록 또는 대화 변경')
+    return path, state
+
+
+def idle_bridge():
+    return trusted_executable(localrig.CONFIG/'idle-bridge')
+
+
+def bridge_worker(row, tile, bridge):
+    """The host validates its own session generation and records the stop receipt."""
+    name = row['canonicalSessionName']
+    localrig.local_only()
+    if idle_bridge() != bridge or session_plan(row, tile=tile) != 'stop':
+        raise localrig.Notice('자동 호출 연동 또는 좌석 상태 변경')
+    args = (name,row['rigId'],row['nodeId'],demand_identity(row)[-1])
+    ticket = localrig.run(str(bridge),'prepare',*args).strip()
+    if len(ticket) != 64 or any(c not in '0123456789abcdef' for c in ticket):
+        raise localrig.Notice('자동 호출 사전 검증 실패')
+    end_session(row,'stop',tile=tile,reason='OpenRig Dashboard batch sleep '+ticket)
+    if idle_bridge() != bridge or localrig.run(str(bridge),'register',*args,ticket).strip() != 'registered':
+        raise localrig.Notice('종료 후 자동 호출 등록 미확인')
+    return name+' · 휴면 및 자동 호출 등록 완료'
+
+
+def sleep_worker(row, tile):
+    """Caller holds manager.lock. Only publish stopped after verified native stop."""
+    import re
+    import tempfile
+    path, state = demand_record(row)
+    localrig.local_only()
+    team, name = row['rigName'], row['canonicalSessionName']
+    if session_plan(row, tile=tile) != 'stop':
+        raise localrig.Notice('휴면 전 상태 변경')
+    created = localrig.run(localrig.RIG,'snapshot',team)
+    match = re.search(r'^Snapshot created: ([A-Z0-9]{26})$',created,re.M)
+    if not match:
+        raise localrig.Notice('복원 스냅샷 저장 실패')
+    sid = match[1]
+    plan = localrig.rig('launch',team,row['logicalId'],'--snapshot-id',sid,'--plan')
+    if (not plan['ok'] or not plan['planOnly'] or plan['snapshotSelection']['snapshotId'] != sid
+            or [t['nodeId'] for t in plan['targetNodes']] != [row['nodeId']]
+            or plan['nonTargetEffects']['mode'] != 'unchanged' or plan['nonTargetEffects']['affected']):
+        raise localrig.Notice('개별 복원 계획 미확인')
+    record = dict(phase='stopped',id=state['id'],snapshot=sid,item=state['item'],
+                  since=datetime.now(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00','Z'))
+    with tempfile.NamedTemporaryFile('w', dir=path.parent, delete=False) as tmp:
+        json.dump(record,tmp,indent=2)
+    try:
+        end_session(row,'stop',tile=tile)
+        current = roster(None).get((team,row['logicalId']))
+        if (not current or current['sessionStatus'] != 'exited' or not current['intentionallyStopped']
+                or current['needsAttention'] or current.get('heldReason')
+                or demand_identity(current) != state['id']):
+            raise localrig.Notice('종료 후 자동 호출 등록 보류 · 상태 확인 필요')
+        os.replace(tmp.name,path)
+    finally:
+        if os.path.exists(tmp.name):
+            os.unlink(tmp.name)
+    return name+' · 휴면 및 자동 호출 등록 완료'
+
+
+def end_session(row, action, *, tile=None, reason=None):
+    if action not in ('clean','stop') or session_plan(row, tile=tile) != action:
         raise localrig.Notice('상태 변경 · 종료하지 않았습니다')
     name = row['canonicalSessionName']
     localrig.local_only()
     try:
-        result = localrig.rig('seat',action,name,'--reason','Herdr operator confirmed session '+action)
+        result = localrig.rig('seat',action,name,'--reason',reason or 'Herdr operator confirmed session '+action)
         if result.get('ok') is not True:
             raise localrig.Notice('OpenRig가 처리를 거부했습니다 · 목록을 갱신하세요')
         current = roster(None).get((row['rigName'],row['logicalId']))

@@ -6,7 +6,7 @@ import localrig as p
 class Tests(unittest.TestCase):
     def setUp(self):
         self.rows={('starter',n):dict(rigId='abc',sessionStatus='running',
-            startupStatus='ready',canonicalSessionName=n.replace('.','-')+'@starter')
+            startupStatus='ready',needsAttention=False,activity='idle',canonicalSessionName=n.replace('.','-')+'@starter')
             for n in ['dev.build','dev.qa','dev.review','dev.agy','orch.lead']}
         with patch.object(p,'fleet',return_value=self.rows),patch.object(p,'load_roles',return_value={}),patch.object(p,'queue',return_value=[]),patch.object(d,'resources',return_value={}):
             d.snapshot()
@@ -167,6 +167,72 @@ class Tests(unittest.TestCase):
             with self.assertRaises(p.subprocess.TimeoutExpired):
                 p.run('rig', 'queue', 'create', on_wait=Mock(), timeout=25)
         child.kill.assert_called_once()
+
+    def test_redraw_only_affects_display(self):
+        row = dict(self.rows[d.keys[1]], runtime='codex', activity='working',
+                   hasAssignedWork=False, assignedWorkCount=0, pendingWorkCount=0,
+                   agentActivity={'state':'running'})
+        for now, expected in ((0,'확인 중'),(1,'확인 중'),(5,'작업 중')):
+            with patch.object(d.time,'monotonic',return_value=now):
+                d.display_states({1:row},[])
+                self.assertEqual(row['_display'][0],expected)
+                self.assertEqual(row['activity'],'working')
+        row.update(activity='idle')
+        d.display_states({1:row},[])
+        self.assertEqual(row['_display'][0],'대기')
+        row.update(activity='working',hasAssignedWork=True)
+        d.display_states({1:row},[])
+        self.assertEqual(row['_display'][0],'작업 중')
+
+    def test_batch_excludes_lead_busy_and_unverified(self):
+        import recovery
+        rows = {k:dict(v,nodeKind='agent',runtime='codex') for k,v in self.rows.items()}
+        with patch.object(p,'fleet',return_value=rows), patch.object(p,'load_roles',return_value={}), \
+             patch.object(p,'free',side_effect=[False,True,True,True]), patch.object(p,'plan',return_value=True), \
+             patch.object(recovery,'roster',return_value=rows),patch.object(recovery,'idle_tile',return_value=()), \
+             patch.object(recovery,'session_plan',side_effect=['stop','clean',p.Notice('보호')]):
+            ready, skipped = d.batch_candidates()
+            self.assertEqual([k for k,_,_ in ready],[d.keys[2]])
+            self.assertEqual(len(skipped),3)
+
+    def test_batch_resamples_a_pulse_once(self):
+        k = d.keys[1]
+        pulse = dict(self.rows[k],runtime='codex',activity='working',hasAssignedWork=False,
+                     pendingWorkCount=0,assignedWorkCount=0)
+        first = dict(self.rows)
+        first[k] = pulse
+        with patch.object(p,'fleet',side_effect=[first,self.rows,first,first]), \
+             patch.object(p,'load_roles',return_value={}),patch.object(d.time,'sleep') as wait:
+            self.assertEqual(d.batch_fleet(k)[0][k]['activity'],'idle')
+            self.assertEqual(d.batch_fleet(k)[0][k]['activity'],'working')
+            self.assertEqual(wait.call_count,2)
+
+    def test_batch_cancel_and_recheck(self):
+        import recovery, tempfile
+        ready = [(k,self.rows[k],()) for k in d.keys[1:4]]
+        with tempfile.TemporaryDirectory() as tmp,patch.object(p,'ROOT',d.Path(tmp)), \
+             patch.object(p,'HOME',d.Path(tmp)),patch.object(p,'CONFIG',d.Path(tmp)),patch.object(d,'put'),patch.object(d,'c'), \
+             patch.object(d,'batch_candidates',return_value=(ready,[])),patch.object(d,'ask',side_effect=[False,True,False]), \
+             patch.object(p,'fleet',return_value=self.rows),patch.object(p,'load_roles',return_value={}), \
+             patch.object(p,'free',side_effect=[False,True,True]),patch.object(p,'plan',return_value=True), \
+             patch.object(recovery,'end_session',side_effect=[p.Notice('변경'),'완료']) as end:
+            self.assertIn('취소',d.batch_stop(Mock()))
+            end.assert_not_called()
+            self.assertIn('1/3',d.batch_stop(Mock()))
+            self.assertEqual([a.args[0] for a in end.call_args_list],[r for _,r,_ in ready[1:]])
+
+    def test_only_unattended_herdr_tile(self):
+        import recovery
+        with patch.object(recovery.time,'time',return_value=2000):
+            for client in ('a 9 1999','a 9 1\na 8 2','b 9 1'):
+                with patch.object(p,'run',return_value=client), self.assertRaises(p.Notice):
+                    recovery.idle_tile('a')
+            for owner in ('bash','herdr'):
+                with patch.object(p,'run',side_effect=['a 9 1','8','7 /bin/sh -c cmd openrig-tile a /bin/tmux',owner]):
+                    if owner == 'herdr':
+                        self.assertEqual(recovery.idle_tile('a'),('9','1','8','7'))
+                    else:
+                        with self.assertRaises(p.Notice): recovery.idle_tile('a')
 
     def test_busy(self):
         with patch.object(d,'verified',return_value={'lifecycleState':'running','sessionStatus':'running','startupStatus':'ready','activity':'working'}):

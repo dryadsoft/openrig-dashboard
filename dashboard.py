@@ -4,7 +4,7 @@ import curses as c
 import fcntl, json, os, pty, getpass, select, signal, subprocess, sys
 import termios, time, tty, unicodedata, uuid
 from collections import deque
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 from pathlib import Path
 
 import projects
@@ -83,12 +83,35 @@ def resources(on_wait=None):
         result[name]=(round(mem/1024) if mem else None,cpu)
     return result
 
+_motion = {}
+
+def display_states(seats, jobs):
+    # Debounce only ambiguous Codex samples. Never feed display labels into stop checks.
+    now = time.monotonic()
+    linked = {q[field] for q in jobs for field in ('sourceSession','destinationSession')}
+    pending = {}
+    for r in seats.values():
+        label = state(r)
+        name = r.get('canonicalSessionName')
+        if (label[0] == '작업 중' and r.get('runtime') == 'codex' and name and name not in linked
+                and r.get('hasAssignedWork') is False and r.get('assignedWorkCount') == 0
+                and r.get('pendingWorkCount') == 0 and (r.get('agentActivity') or {}).get('state') in ('unknown','running')):
+            key = (r['rigId'], name)
+            pending[key] = _motion.get(key, now)
+            if now - pending[key] < 4:
+                label = ('확인 중', 3)
+        r['_display'] = label
+    _motion.clear()
+    _motion.update(pending)
+
+
 def snapshot(on_wait=None):
     global keys,leaders,roster,addresses
     seats=policy.fleet(on_wait=on_wait)
     order,roles=policy.discover(seats,policy.load_roles())
     active={r['canonicalSessionName'] for r in seats.values() if r['canonicalSessionName']}
     jobs=[q for q in policy.queue(on_wait=on_wait) if {q['sourceSession'],q['destinationSession']} & active]
+    display_states(seats,jobs)
     keys,leaders,roster,addresses=order,roles,seats,active
     try: stats=resources(on_wait)
     except (OSError,ValueError,subprocess.SubprocessError): stats={}
@@ -141,6 +164,127 @@ def change(k,wake):
         policy.run(RIG,'seat','stop',address(k),'--reason','Dashboard idle worker sleep')
         if not verified(k)['intentionallyStopped']: raise Notice('종료 결과를 확인하세요')
         return '휴면 전환 완료'
+
+def batch_fleet(target=None):
+    # Never treat a displayed idle label as permission to stop. Sample again
+    # once if a queue-free Codex seat may be in the middle of a redraw.
+    current = policy.fleet()
+    order, roles = policy.discover(current, policy.load_roles())
+    for k in order:
+        if k in roles or (target is not None and k != target):
+            continue
+        r = current[k]
+        if (r.get('runtime') == 'codex' and r.get('activity') == 'working'
+                and r.get('needsAttention') is False and r.get('hasAssignedWork') is False
+                and r.get('assignedWorkCount') == 0 and r.get('pendingWorkCount') == 0):
+            time.sleep(5)
+            current = policy.fleet()
+            order, roles = policy.discover(current, policy.load_roles())
+            break
+    return current, order, roles
+
+
+def batch_candidates(*, managed=False):
+    import recovery
+    current, order, roles = batch_fleet()
+    rows = recovery.roster(None)
+    ready, skipped = [], []
+    for k in order:
+        r = current[k]
+        if k in roles or not running(r):
+            continue
+        name = r['canonicalSessionName']
+        try:
+            if not any(team == k[0] for team, _ in roles):
+                raise Notice('Lead 미확인')
+            row = rows[k]
+            if (not name or name.startswith('-') or '/' in name or row['rigId'] != r['rigId']
+                    or row['canonicalSessionName'] != name or row['nodeKind'] != 'agent'
+                    or row['runtime'] != 'codex' or not policy.free(r)):
+                raise Notice('유휴 Codex 팀원만 가능')
+            if managed:
+                recovery.demand_record(row)
+            tile = recovery.idle_tile(name)
+            if recovery.session_plan(row, tile=tile) != 'stop' or not policy.plan(*k):
+                raise Notice('종료 또는 복원 계획 미확인')
+            ready.append((k, row, tile))
+        except Notice as exc:
+            skipped.append(f'{name} · {exc}')
+        except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
+            skipped.append(f'{name} · 검사 실패')
+    return ready, skipped
+
+
+def batch_stop(win):
+    import recovery
+    win.erase()
+    put(win,2,1,'로컬 팀원 일괄 종료 검사 중…',1)
+    win.refresh()
+    root = recovery.demand_root()
+    manager = root/'manager.lock'
+    managed = (root/'manager.py').is_file()
+    bridge = None if managed else recovery.idle_bridge()
+    if managed and not manager.is_file():
+        raise Notice('자동 호출 관리자 잠금 파일 미확인')
+    ready, skipped = batch_candidates(managed=managed)
+    lines = [row['canonicalSessionName'] + (' · Herdr 연결 종료' if tile else '')
+             for _, row, tile in ready]
+    if skipped:
+        lines += ['', '보호 대상', *skipped]
+    if not ready:
+        ask(win,'종료 가능한 유휴 팀원이 없습니다','\n'.join(lines) or '실행 중인 팀원이 없습니다.',mode='detail')
+        return '종료 대상 없음'
+    if managed:
+        lines.insert(0, '저장된 대화를 유지하고 Lead의 새 on-demand 작업이 오면 자동 호출합니다.')
+    elif bridge:
+        lines.insert(0, '저장된 대화를 유지하고 새 작업 배정 시 서버에서 자동 호출합니다.')
+    else:
+        lines.insert(0, '자동 호출 연동 없음 · 종료 후 W로 직접 호출하세요.')
+    win.pending.clear()
+    c.flushinp()
+    action = '일괄 휴면' if managed or bridge else '일괄 종료'
+    if not ask(win,f'유휴 팀원 {len(ready)}개 {action}', '\n'.join(lines)):
+        return '일괄 종료 취소'
+    results = []
+    done = 0
+    policy.ROOT.mkdir(mode=0o700,parents=True,exist_ok=True)
+    with ExitStack() as locks:
+        paths = [policy.ROOT/'lock']
+        if managed:
+            paths.append(manager)
+        for path in paths:
+            lock = locks.enter_context(path.open('a'))
+            try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            except BlockingIOError: raise Notice('자동 점검 또는 다른 종료 작업 진행 중 · 다시 시도하세요')
+        for i,(k,row,tile) in enumerate(ready,1):
+            name = row['canonicalSessionName']
+            win.erase()
+            put(win,2,1,f'{i}/{len(ready)} 재검사 및 종료 · {name}',1)
+            win.refresh()
+            try:
+                current, _, roles = batch_fleet(k)
+                if (k in roles or not any(t == k[0] for t,_ in roles)
+                        or current[k]['rigId'] != row['rigId'] or current[k]['canonicalSessionName'] != name
+                        or not policy.free(current[k]) or not policy.plan(*k)):
+                    raise Notice('역할 또는 상태 변경')
+                if managed:
+                    results.append(recovery.sleep_worker(row,tile))
+                elif bridge:
+                    results.append(recovery.bridge_worker(row,tile,bridge))
+                else:
+                    results.append(recovery.end_session(row,'stop',tile=tile))
+                done += 1
+            except Notice as exc:
+                results.append(f'{name} · {exc}')
+            except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
+                results.append(f'{name} · 결과 미확인')
+    label = '자동 호출 등록' if managed or bridge else '종료 확인'
+    summary = f'{label} {done}/{len(ready)} · 사전 제외 {len(skipped)}'
+    if done < len(ready):
+        summary += ' · 미종료/미확인 '+str(len(ready)-done)
+    ask(win,summary,'\n'.join(results),mode='detail')
+    return summary
+
 
 def assign(k,body,job_id,on_wait=None):
     if k not in leaders or not body.strip(): raise Notice('Lead와 작업 내용을 확인하세요')
@@ -651,7 +795,7 @@ def draw(win,data,idx,queue_mode,pos,msg,project=None):
             role=('  └ '+node if any(t==team for t,n in leaders) else team+' / '+node)
             if lead:
                 role='★ '+team+(' / '+node if len(team)+len(node)<=17 else ' Lead')
-            label,color=state(r)
+            label,color=r.get('_display') or state(r)
             count=sum(q['destinationSession']==address(k) for q in jobs)
             ram,cpu=stats.get(address(k),(None,None))
             if i==idx: put(win,y,0,' '*(w-1),5)
@@ -669,7 +813,7 @@ def draw(win,data,idx,queue_mode,pos,msg,project=None):
                 put(win,h-3,1,'접속 중 Esc / Ctrl+C 닫기 · Ctrl+] 목록',3)
         else: put(win,5,1,'표시할 로컬 작업 좌석이 없습니다.',3)
         put(win,h-2,1,'Q Lead 배정   Enter 터미널   W 호출   S 휴면',1)
-        put(win,h-1,1,'↑↓ 이동   Tab 작업 큐   R 갱신   X 닫기',1)
+        put(win,h-1,1,'A 일괄 휴면  ↑↓ 이동  Tab 큐  R 갱신  X 닫기',1)
     if msg: put(win,h-3,1,msg,4,True)
     win.refresh()
 
@@ -1141,10 +1285,12 @@ def main(win):
                 q=data[1][pos]
                 ask(win,q['qitemId'],str(q.get('displayText') or q.get('summary') or q['state']),mode='detail')
             continue
-        if not valid or not (enter or key in ('w','s','q')): continue
+        if not valid or not (enter or key in ('w','s','q','a')): continue
         k=keys[idx]
         try:
-            if key=='q':
+            if key=='a':
+                msg=batch_stop(win)
+            elif key=='q':
                 msg=''
                 lead=policy.target(k,leaders)
                 label=Path(project).name if project else '프로젝트 미선택'

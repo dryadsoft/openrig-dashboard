@@ -268,6 +268,86 @@ class RecoveryTests(unittest.TestCase):
         with patch.object(r.localrig,'run',side_effect=[row['canonicalSessionName'],'0 0 0','› Ask Codex to do anything']):
             self.assertEqual(r.session_plan(row),'stop')
 
+    def test_batch_redraw_keeps_stop_identity_but_not_new_turn(self):
+        row = self.session_fixture()
+        hook = dict(rawEvent='Stop',evidenceSource='runtime_hook',state='unknown',
+                    generation='old',turnId='turn',eventSeq=12,eventAt='then')
+        row.update(agentActivity=hook)
+        selected = dict(row,activityState=dict(row['activityState'],seq=1101))
+        row['activityState']['seq'] = 1103
+        with patch.object(r.localrig,'run',side_effect=[row['canonicalSessionName'],'0 0 0','›']), \
+             patch.object(r,'idle_tile',return_value=()):
+            self.assertEqual(r.session_plan(selected,tile=()),'stop')
+        with self.assertRaises(r.localrig.Notice):
+            r.session_plan(selected)
+        for change in (dict(turnId='new'),dict(generation='new'),dict(eventSeq=13),
+                       dict(rawEvent=None),dict(reason='generation_mismatch')):
+            with self.subTest(change=change), self.assertRaises(r.localrig.Notice):
+                r.session_plan(dict(selected,agentActivity=dict(hook,**change)),tile=())
+
+    def test_host_sleep_receipt_requires_matching_ticket_and_stop(self):
+        row = dict(self.session_fixture(),cwd='/work')
+        ticket = 'b'*64
+        with patch.object(r,'idle_bridge',return_value='bridge'),patch.object(r,'session_plan',return_value='stop'), \
+             patch.object(r,'end_session') as end,patch.object(r.localrig,'run') as run:
+            run.return_value = ''
+            with self.assertRaises(r.localrig.Notice):
+                r.bridge_worker(row,(),'bridge')
+            end.assert_not_called()
+            run.side_effect = [ticket,'registered']
+            self.assertIn('등록 완료',r.bridge_worker(row,(),'bridge'))
+            self.assertEqual(end.call_args.kwargs['reason'],'OpenRig Dashboard batch sleep '+ticket)
+            self.assertEqual(run.call_args.args[-1],ticket)
+            run.reset_mock()
+            run.side_effect = [ticket]
+            end.side_effect = r.localrig.Notice('changed')
+            with self.assertRaises(r.localrig.Notice):
+                r.bridge_worker(row,(),'bridge')
+            run.assert_called_once()
+
+    def test_batch_registers_only_verified_sleep(self):
+        import json
+        row = dict(seat('starter','dev.build','running'),canonicalSessionName='dev-build@starter',
+                   runtime='codex',cwd='/work',resumeType='codex_id')
+        old = dict(phase='armed',id=r.demand_identity(row),item='previous')
+        sid = 'Z'*26
+        plan = dict(ok=True,planOnly=True,snapshotSelection=dict(snapshotId=sid),
+                    targetNodes=[row],nonTargetEffects=dict(mode='unchanged',affected=[]))
+        self.api.return_value = plan
+        with tempfile.TemporaryDirectory() as tmp,patch.object(r,'demand_root',return_value=Path(tmp)), \
+             patch.object(r,'session_plan',return_value='stop'),patch.object(r,'end_session') as stop, \
+             patch.object(r.localrig,'run',return_value='Snapshot created: '+sid):
+            path = Path(tmp)/'dev-build@starter.json'
+            path.write_text(json.dumps(old))
+            with self.assertRaises(r.localrig.Notice):
+                r.sleep_worker(dict(row,resumeToken='different'),())
+            with patch.dict(plan['nonTargetEffects'],affected=['another']), self.assertRaises(r.localrig.Notice):
+                r.sleep_worker(row,())
+            stop.assert_not_called()
+            self.rows.return_value = {('starter','dev.build'):row}
+            with self.assertRaises(r.localrig.Notice):
+                r.sleep_worker(row,())
+            self.assertEqual(json.loads(path.read_text()),old)
+            self.rows.return_value = {('starter','dev.build'):dict(row,sessionStatus='exited',intentionallyStopped=True)}
+            r.sleep_worker(row,())
+            saved = json.loads(path.read_text())
+            self.assertEqual((saved['phase'],saved['snapshot'],saved['item']),('stopped',sid,'previous'))
+            self.assertTrue(saved['since'].endswith('Z'))
+            self.assertNotIn(row['resumeToken'],path.read_text())
+
+    def test_batch_rechecks_tile_before_stopping(self):
+        row = self.session_fixture()
+        tile = ('1','2','3','4')
+        for current in (tile, (), ('1','5','3','4')):
+            with patch.object(r.localrig,'run',side_effect=[row['canonicalSessionName'],'1 0 0','›']), \
+                 patch.object(r,'idle_tile',return_value=current):
+                if current == tile:
+                    self.assertEqual(r.session_plan(row,tile=tile),'stop')
+                else:
+                    with self.assertRaises(r.localrig.Notice):
+                        r.end_session(row,'stop',tile=tile)
+        self.assertFalse(any(call.args[1] == 'stop' for call in self.api.call_args_list))
+
     def test_connected_work_and_pending_input_protected(self):
         row = self.session_fixture()
         with patch.object(r.localrig,'queue',return_value=[dict(sourceSession=row['canonicalSessionName'])]):

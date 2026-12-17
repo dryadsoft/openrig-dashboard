@@ -6,7 +6,7 @@
 
 # OpenRig Dashboard
 
-**Linux & macOS** · Herdr TUI · v2.5.1
+**Linux & macOS** · Herdr TUI · v2.6.0
 
 Open a popup in Herdr to inspect local OpenRig teams, check the queue, assign work to a Lead, and wake idle workers. Each installation manages the computer it runs on. No SSH connection or central server is required. The dashboard interface is in Korean.
 
@@ -128,6 +128,7 @@ herdr plugin action invoke local.openrig.open
 | `Esc` or `Ctrl+C` | While attached, close the popup without sending the key to the seat |
 | `Ctrl+]` | Detach and return to the popup |
 | `W` | Wake a seat with a valid restore plan |
+| `A` | Review all idle local Codex workers and confirm batch stop with Y |
 | `S` | Stop an idle, unattached worker after confirmation |
 | `P` | Find, select or add a project |
 | `Q` | Draft a task for the Lead, review with Enter, submit with Y. The popup closes on success. |
@@ -135,6 +136,10 @@ herdr plugin action invoke local.openrig.open
 | `Tab` | Toggle seats and active jobs |
 | `R` | Refresh now |
 | `Esc` or `X` | Close the popup from the main screen, during a refresh or while submitting a job |
+
+Brief activity without linked work initially shows as 확인 중. Stop checks use raw state. Batch stop excludes Leads and Kernel, rechecking work, input, conversation and restore plans per seat. Regular attachments block stopping. A single OpenRig Herdr tile with no input for 15 minutes is marked for disconnection in the preview. With the on-demand manager installed, A saves a snapshot for each registered worker and enables wake on a new on-demand assignment from its Lead after checking the stop. Use --no-nudge for sleeping workers. Without the manager the preview explains that W is needed to resume.
+
+An optional user-owned executable at ~/.config/openrig-dashboard/idle-bridge integrates an existing Linux rig-idle service. The dashboard calls prepare and register under the idle lock. The host verifies session identity and the stop event before enabling wake. Plugin installation does not install this helper or a timer.
 
 Press `Q` in the seat list to draft a job for the Lead. Pressing `Enter` in that list connects directly to the seat’s terminal, which receives ordinary input including `X`. To close the popup and leave the seat running, press `Esc` on its own or `Ctrl+C`. To return to the seat list, press `Ctrl+]`.
 
