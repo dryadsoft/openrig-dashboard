@@ -4,6 +4,8 @@
 
 Use this guide when operating the Herdr plugin `local.openrig` on a user's machine. For initial setup or key bindings, follow the installation steps above. This guide covers inspection, assignment, worker sleep and recovery after installation. The interface uses Korean labels.
 
+After reboot, **M → 고급 설정 → 복구만 실행** checks detached Codex Leads. A session must predate the current boot, have a saved conversation, and pass checks for existing terminals, work and input. Linux hosts with the idle service also retry on timer ticks after Kernel is ready. Intentional stops stay stopped.
+
 ## AGY maintenance
 
 - With an AGY seat present, use **M → 업데이트 관리 → AGY 버전 관리 → 설치·배포 버전 확인** to compare the installed CLI with the official release. An unavailable version appears as unknown. Running seats may use a different version.

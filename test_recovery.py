@@ -28,6 +28,32 @@ class RecoveryTests(unittest.TestCase):
         self.addCleanup(patcher.stop)
         return patcher.start()
 
+    def test_detached_lead_requires_previous_boot_and_clear_input(self):
+        row=dict(seat(state='detached'),runtime='codex',resumeType='codex_id',
+                 lifecycleState='recoverable',sessionStartedAt='2026-01-01T00:00:00Z',
+                 assignedWorkCount=0,pendingWorkCount=0,inProgressWorkCount=0,
+                 blockedWorkCount=0,hasAssignedWork=False)
+        status=dict(origin='launched',nativeInput={'unresolved':[]},
+                    typingGuard={'pending':False,'heldCount':0})
+        self.api.side_effect=lambda *args: {'status':{'kernel':{'state':'ready'}},
+            'seat':status if args[1:2]==('status',) else {'total':0}}[args[0]]
+        with patch.object(r,'boot_time',return_value=1767225601) as boot, \
+             patch.object(r.time,'time',return_value=1767225610), \
+             patch.object(r.localrig,'run',return_value='queue-worker@kernel') as panes:
+            self.assertTrue(r.eligible(row))
+            for field,value in [('logicalId','dev.build'),('runtime','agy-plain'),('heldReason','hold'),
+                                ('needsAttention',True),('intentionallyStopped',True),('resumeToken',None),
+                                ('inProgressWorkCount',1),('sessionStartedAt',None),('terminalActive',True)]:
+                self.assertFalse(r.eligible(dict(row,**{field:value})),field)
+            boot.return_value=1767225600
+            self.assertFalse(r.eligible(row))
+            boot.return_value=1767225601
+            panes.return_value=row['canonicalSessionName']
+            self.assertFalse(r.eligible(row))
+            panes.return_value='queue-worker@kernel'
+            status['typingGuard']['pending']=True
+            self.assertFalse(r.eligible(row))
+
     def test_only_missing_leads_use_boot_policy(self):
         rows = [seat(),seat(logical='dev.user'), seat('other',state='running'), seat('manual',manual=True)]
         before = {(x['rigName'],x['logicalId']):x for x in rows}

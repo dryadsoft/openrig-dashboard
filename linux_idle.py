@@ -386,15 +386,30 @@ def plan(n):
     return p["snapshotSelection"]["snapshotId"]
 
 
+def preboot_lead(n, digest):
+    if not n["leader"] or n["sessionStatus"] != "detached":
+        return False
+    import recovery
+    recovery.localrig.local_only()
+    row = recovery.roster(None).get((n["rigName"], n["logicalId"])) or {}
+    return (row.get("rigId") == n["rigId"] and row.get("nodeId") == n["uid"]
+            and row.get("canonicalSessionName") == n["canonicalSessionName"]
+            and sha((row.get("resumeToken") or "").encode()) == digest
+            and recovery.detached_lead(row))
+
+
 def wake(n, apply, required=None):
     name = n["canonicalSessionName"]
     if n["sessionStatus"] == "running":
         return "ready" if verified(n) else "keep"
     if n["leader"] and n["intentionallyStopped"]:
         return "manual stop"
-    if n["sessionStatus"] != "exited" or n.get("cliOnly") or n["needsAttention"]:
+    detached = n["sessionStatus"] == "detached" and n["leader"] and n["runtime"] == "codex"
+    if (n["sessionStatus"] != "exited" and not detached) or n.get("cliOnly") or n["needsAttention"]:
         return "protected"
     g = generation(n)
+    if detached and not preboot_lead(n, g[2]):
+        return "protected"
     if not n["leader"] and (not n["intentionallyStopped"] or not managed(n, g)):
         return "manual stop"
     plan(n)
@@ -403,8 +418,9 @@ def wake(n, apply, required=None):
     current = topology(fleet())[n["rigName"]][name]
     require(
         current["rigId"] == n["rigId"] and current["uid"] == n["uid"]
-        and current["sessionStatus"] == "exited"
+        and current["sessionStatus"] == n["sessionStatus"]
         and generation(current) == g
+        and (not detached or preboot_lead(current, g[2]))
         and not current["needsAttention"],
         "state changed",
     )

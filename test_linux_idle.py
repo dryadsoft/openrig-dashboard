@@ -15,6 +15,19 @@ class LinuxIdleTests(unittest.TestCase):
         item = {"returnRoute": "reviewer@demo", "state": "in-progress"}
         self.assertFalse(idle.clear(group, [item], 5000))
 
+    def test_detached_lead_must_still_match_before_launch(self):
+        node=dict(canonicalSessionName='lead@demo',sessionStatus='detached',runtime='codex',
+                  leader=True,intentionallyStopped=False,needsAttention=False,rigName='demo',
+                  uid='node',rigId='rig',logicalId='lead')
+        with patch.object(idle,'run') as launch, patch.object(idle,'plan'), \
+             patch.object(idle,'generation',return_value=('id','start','digest',None)), \
+             patch.object(idle,'preboot_lead',side_effect=[True,False]), \
+             patch.object(idle,'fleet'), patch.object(idle,'topology',return_value={'demo':{'lead@demo':node}}):
+            self.assertEqual(idle.wake(dict(node,leader=False),True),'protected')
+            with self.assertRaisesRegex(ValueError,'state changed'):
+                idle.wake(node,True)
+            launch.assert_not_called()
+
     def test_manual_lead_stop_is_preserved(self):
         node = dict(
             canonicalSessionName="lead@demo",

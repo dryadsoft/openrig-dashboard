@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 import json
 import os
 import platform
+import re
 import stat
 import subprocess
 import time
@@ -48,7 +49,55 @@ def roster(cancel):
     return result
 
 
+def boot_time():
+    if platform.system() == 'Darwin':
+        value = localrig.run('sysctl','-n','kern.boottime')
+        match = re.search(r'\bsec\s*=\s*(\d+)', value)
+    elif platform.system() == 'Linux':
+        with open('/proc/stat', encoding='ascii') as f:
+            match = re.search(r'^btime (\d+)$', f.read(), re.M)
+    else:
+        return None
+    return int(match[1]) if match else None
+
+
+def detached_lead(row):
+    """Only recover a managed Codex Lead left behind by an earlier OS boot."""
+    if (row.get('sessionStatus') != 'detached' or row.get('rigName') == 'kernel'
+            or row.get('lifecycleState') != 'recoverable' or row.get('runtime') != 'codex'
+            or row.get('resumeType') != 'codex_id' or not row.get('resumeToken')
+            or row.get('restorePolicy') != 'resume_if_possible'
+            or row.get('intentionallyStopped') is not False or row.get('needsAttention') is not False
+            or row.get('heldReason') or row.get('terminalActive') or row.get('arbitratedNeedsInput')
+            or row.get('hasAssignedWork') is not False or any(row.get(k) != 0 for k in
+                ('assignedWorkCount','pendingWorkCount','inProgressWorkCount','blockedWorkCount'))):
+        return False
+    try:
+        key = (row['rigName'], row['logicalId'])
+        if key not in localrig.discover({key:row}, localrig.load_roles())[1]:
+            return False
+        start = datetime.fromisoformat(row['sessionStartedAt'].replace('Z','+00:00'))
+        boot = boot_time()
+        if not boot or not start.tzinfo or not 0 < start.timestamp() < boot <= time.time():
+            return False
+        localrig.local_only()
+        name = row['canonicalSessionName']
+        if (localrig.rig('status').get('kernel') or {}).get('state') != 'ready':
+            return False
+        status = localrig.rig('seat','status',name)
+        typing = status.get('typingGuard') or {}
+        sessions = localrig.run('tmux','list-sessions','-F','#{session_name}').splitlines()
+        return bool(sessions and name not in sessions and status.get('origin') == 'launched'
+                    and (status.get('nativeInput') or {}).get('unresolved') == []
+                    and typing.get('heldCount') == 0 and typing.get('pending') is False
+                    and localrig.rig('seat','held-messages',name).get('total') == 0)
+    except (AttributeError, KeyError, TypeError, ValueError, OSError, localrig.Notice, subprocess.SubprocessError):
+        return False
+
+
 def eligible(row):
+    if row.get('sessionStatus') == 'detached':
+        return detached_lead(row)
     checkpoint = (row['rigName'] == 'kernel' and row.get('nodeKind') == 'infrastructure'
                   and row.get('runtime') == 'terminal' and row['restorePolicy'] == 'checkpoint_only')
     continuity = row['restorePolicy'] == 'resume_if_possible' and bool(row.get('resumeToken'))
@@ -81,7 +130,11 @@ def restore_one(key, row, cancel):
         return '상태 변경으로 보류'
     localrig.local_only(on_wait=cancel)
     cancel()
-    result = localrig.rig(*args, '--snapshot-id', sid, on_wait=cancel)
+    # Let OpenRig select its periodic resume source for a preboot session.
+    if row.get('sessionStatus') == 'detached':
+        result = localrig.rig(*args, on_wait=cancel)
+    else:
+        result = localrig.rig(*args, '--snapshot-id', sid, on_wait=cancel)
     if result.get('ok') and restored(row, roster(cancel)[key]):
         return '기존 세션 복구 확인'
     return '복구 결과 확인 필요'

@@ -4,13 +4,15 @@
 
 # OpenRig Dashboard
 
-**Linux & macOS** · Herdr TUI · v2.11.0
+**Linux & macOS** · Herdr TUI · v2.11.1
 
 The dashboard counts non-Kernel team seats. Recovery counts Codex seats including Kernel. Both show 휴면 for registered sleepers, 수동 중지 for manual stops, 오프라인 for disconnected seats and 확인 필요 for uncertain registrations. The Linux idle-bridge status action reads registrations without waking seats.
 
 Open a popup in Herdr to inspect local OpenRig teams, check the queue, assign work to a Lead, and wake idle workers. Each installation manages the computer it runs on. No SSH connection or central server is required. The dashboard interface is in Korean.
 
 **AGY support** · The dashboard labels macOS `agy-plain` and Linux `antigravity` as AGY. `W` checks the saved conversation before launch. `S` and `A` require existing on-demand integration, a verified live conversation, an empty prompt and an idle worker. Detach AGY terminals first. Mac workers require a prior registration. Unsupported runtimes cannot be launched or stopped from the dashboard.
+
+After reboot, **M → 고급 설정 → 복구만 실행** checks detached Codex Leads. A session must predate the current boot, have a saved conversation, and pass checks for existing terminals, work and input. Linux hosts with the idle service also retry on timer ticks after Kernel is ready. Intentional stops stay stopped.
 
 ## AGY maintenance
 
