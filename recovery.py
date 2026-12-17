@@ -333,13 +333,65 @@ def restart(progress, cancel):
     return ['데몬 재시작 완료'] + lines
 
 
+def agy_continuity(row):
+    if (row.get('sessionStatus') != 'running' or row.get('startupStatus') != 'ready'
+            or row.get('needsAttention') or row.get('heldReason')):
+        return 'AGY 실행 상태 확인 필요'
+    if localrig.rig('seat','status',row['canonicalSessionName']).get('origin') != 'launched':
+        return 'AGY 외부 세션 · 복구 보류'
+    runtime_agy.proof(row, 'live', idle_bridge())
+    return ''
+
+
+def agy_repair(progress, confirm):
+    """Inspect every AGY seat, and offer a narrow launch only for unexpected outages."""
+    import fcntl
+    from contextlib import ExitStack
+    localrig.local_only()
+    results = []
+    for key, row in roster(None).items():
+        if runtimes.family(row) != 'agy':
+            continue
+        name = row['canonicalSessionName']
+        progress(name+' · AGY 대화 확인 중')
+        try:
+            if row['sessionStatus'] == 'running':
+                message = agy_continuity(row) or '실행 중 · 대화 ID 일치'
+            elif row.get('intentionallyStopped'):
+                runtime_agy.proof(row, 'saved', idle_bridge())
+                message = '저장된 대화 확인 · 중지 유지'
+            else:
+                runtime_agy.check_repair(row)
+                runtime_agy.proof(row, 'saved', idle_bridge())
+                if not localrig.plan(*key):
+                    raise localrig.Notice('개별 복원 계획 미확인')
+                if not confirm('AGY 대화 복구', [name, '비정상 종료된 좌석만 기존 대화로 다시 호출합니다.']):
+                    message = '복구 취소'
+                else:
+                    with ExitStack() as locks:
+                        localrig.ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
+                        paths = [localrig.ROOT/'lock']
+                        if (demand_root()/'manager.py').is_file():
+                            paths.append(demand_root()/'manager.lock')
+                        for path in paths:
+                            lock = locks.enter_context(path.open('a'))
+                            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        message = runtime_agy.wake(row, lambda: roster(None).get(key), idle_bridge(), repair=True)
+        except localrig.Notice as exc:
+            message = str(exc)
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+            message = 'AGY 복구 결과 미확인 · 재시도 전 상태 확인 필요'
+        results.append(name+' · '+message)
+    return results or ['AGY 좌석 없음']
+
+
 def continuity_report(progress, issues=None):
     """Read-only. A running pane alone does not establish a durable resume binding."""
     localrig.local_only()
     results = []
     checked = failed = skipped = 0
     for row in roster(None).values():
-        if row.get('runtime') != 'codex':
+        if not runtimes.adapter(row).supports('continuity'):
             continue
         name = row['canonicalSessionName']
         if row.get('intentionallyStopped') is True and row.get('sessionStatus') == 'exited':
@@ -348,7 +400,9 @@ def continuity_report(progress, issues=None):
         progress(name+' 대화 연결 확인 중')
         checked += 1
         try:
-            if not row.get('resumeToken') or row.get('restorePolicy') != 'resume_if_possible':
+            if runtimes.family(row) == 'agy':
+                reason = agy_continuity(row)
+            elif not row.get('resumeToken') or row.get('restorePolicy') != 'resume_if_possible':
                 reason = '저장된 대화 또는 복구 정책 미확인'
             elif (row.get('sessionStatus') != 'running' or row.get('startupStatus') != 'ready'
                   or (row.get('identityVerdict') or {}).get('verdict') != 'verified'):
@@ -436,7 +490,9 @@ def session_plan(selected, *, tile=None):
     if runtimes.family(row) == 'agy':
         if tile or row.get('sessionStatus') != 'running' or row.get('startupStatus') != 'ready':
             raise localrig.Notice('AGY 실행 상태 또는 연결된 터미널 확인 필요')
-        if row.get('needsAttention') or row.get('terminalActive') or row.get('intentionallyStopped'):
+        activity = row.get('activityState') or {}
+        redraw = activity.get('decidedBy') == 'window-sampling' and activity.get('activity') == 'working'
+        if row.get('needsAttention') or (row.get('terminalActive') and not redraw) or row.get('intentionallyStopped'):
             raise localrig.Notice('AGY 입력 또는 실행 상태 확인 필요')
         if not runtime_agy.same_conversation(selected, row):
             raise localrig.Notice('AGY 대화 변경')

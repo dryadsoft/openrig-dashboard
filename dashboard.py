@@ -1048,6 +1048,12 @@ def management_panel(win,dedicated=False):
                     if not hook: raise Notice('로컬 어댑터를 확인하세요.')
                     progress('실행 중인 에이전트 연결 중')
                     result=policy.run(str(hook),'show').splitlines()
+                elif action=='agy_versions':
+                    import agy_versions
+                    progress('AGY 설치 버전 및 공식 배포 버전 조회 중…')
+                    result=agy_versions.status_lines()
+                elif action=='agy_repair':
+                    result=recovery.agy_repair(progress,confirm)
                 elif action=='rig':
                     progress('OpenRig CLI 설치 버전 및 npm 배포 버전 조회 중…')
                     pair=mg.rig_versions()

@@ -54,11 +54,15 @@ def output(*args):
     return proc.stdout
 
 
-def rows(run):
+def all_rows(run):
     data = json.loads(run('rig','ps','--nodes','-A','--full','--json'))
     if not isinstance(data,list):
         raise RuntimeError('로컬 좌석 조회 실패')
-    return [r for r in data if r['runtime']=='codex']
+    return data
+
+
+def rows(run):
+    return [r for r in all_rows(run) if r['runtime']=='codex']
 
 
 @lru_cache(maxsize=32)

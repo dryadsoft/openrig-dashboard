@@ -120,8 +120,8 @@ def free(n):
         n["lifecycleState"] == "running"
         and verified(n)
         and no_work(n)
-        and n["activity"] == "idle"
-        and n["agentActivity"]["state"] in ("idle", "unknown")
+        and ((n["activity"] == "idle" and (n.get("agentActivity") or {}).get("state") in ("idle", "unknown"))
+             or (agy(n) and (n.get("agentActivity") or {}).get("decidedBy") == "window-sampling"))
     )
 
 
@@ -286,13 +286,15 @@ def ready_prompt(n):
         screen = run("tmux", "capture-pane", "-pt", "=" + name + ":")
         lines = screen.rstrip().splitlines()
         if not (len(lines) >= 4
-                and lines[-3] == "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)"
+                and (lines[-3] == "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)"
+                     or (lines[-3] == ">" and set(lines[-4]) == set(lines[-2]) == {"─"}))
                 and lines[-1].startswith("? for shortcuts")
                 and "esc to interrupt" not in screen.lower()):
             return False
     return (
         s["origin"] == "launched"
-        and a["activity"] == "idle-at-prompt"
+        and (a["activity"] == "idle-at-prompt" or (agy(n) and a.get("decidedBy") == "window-sampling"
+            and a["activity"] == "working"))
         and a["needsInput"]["count"] == 0
         and rig("seat", "held-messages", name)["total"] == 0
     )
@@ -360,7 +362,7 @@ def wake(n, apply, required=None):
     g = generation(n)
     if not n["leader"] and (not n["intentionallyStopped"] or not managed(n, g)):
         return "manual stop"
-    snapshot = plan(n)
+    plan(n)
     if not apply:
         return "would resume"
     current = topology(fleet())[n["rigName"]][name]
@@ -380,7 +382,9 @@ def wake(n, apply, required=None):
         return "reconcile previous attempt"
     if required is not None:
         hold.write_text(g[0])
-    run(RIG, "launch", n["rigId"], n["logicalId"], "--snapshot-id", snapshot, timeout=105)
+    # Explicit snapshot IDs disable OpenRig's periodic resume source for a
+    # stopped occupant. Let launch select it as in the read-only plan.
+    run(RIG, "launch", n["rigId"], n["logicalId"], timeout=105)
     for delay in (0, 1, 2, 4, 8, 12, 15):
         if delay:
             time.sleep(delay)

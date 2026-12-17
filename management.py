@@ -6,6 +6,7 @@ import sys
 import fleet_codex as fleet
 import versions
 import recovery
+import runtime_registry as runtimes
 
 SOURCE = "npm" if versions.TARGET==versions.LINUX else "Homebrew"
 
@@ -35,6 +36,7 @@ class Report:
     lines: list
     pending: int = 0
     unknown: int = 0
+    agy: int = 0
 
 
 def header(data):
@@ -71,12 +73,17 @@ def update_status(data, report):
 
 def menu(data, report, held, section='', follow=''):
     if section == 'updates':
-        return actions(data, report) + [('back','돌아가기')]
+        labels = actions(data, report)
+        if report.agy:
+            labels.insert(1, ('agy_versions','AGY 설치·배포 버전 확인'))
+        return labels + [('back','돌아가기')]
     if section == 'people':
         return [('sessions','세션 종료·정리'), ('blocked','보류 항목 관리  '+held+'  [B]'),
                 ('back','돌아가기')]
     if section == 'more':
         labels = [('continuity','재부팅 전 대화 점검'), ('recover','복구만 실행')]
+        if report.agy:
+            labels.insert(1, ('agy_repair','AGY 연결 점검·복구'))
         if sys.platform=='darwin' and (localrig.CONFIG/'recover').exists():
             labels.append(('show','실행 중인 에이전트 표시'))
         return labels + [('back','돌아가기')]
@@ -90,7 +97,7 @@ def menu(data, report, held, section='', follow=''):
         people = ('blocked','다음  보류 항목 처리  '+held+'  [B]')
     elif follow == 'sessions':
         people = ('sessions','다음  세션 상태 확인')
-    return [primary, ('updates',SECTIONS['updates']+'  · '+update_status(data, report)),
+    return [primary, ('updates',SECTIONS['updates']+'  · Codex '+update_status(data, report)),
             people, ('more',SECTIONS['more'])]
 
 
@@ -167,7 +174,17 @@ def summarize(rows, active):
 
 def seats(output, active):
     try:
-        report = summarize(fleet.rows(output), active)
+        rows = fleet.all_rows(output)
+        report = summarize([r for r in rows if r['runtime'] == 'codex'], active)
+        agents = [r for r in rows if runtimes.family(r) == 'agy']
+        if agents:
+            report.agy = len(agents)
+            recovery.display_states(agents)
+            live = sum(r['sessionStatus'] == 'running' for r in agents)
+            sleeping = sum(r['_display'][0] == '휴면' for r in agents)
+            details = [f'AGY 실행 {live}/{len(agents)} · 휴면 {sleeping}']
+            details.extend('  '+r['canonicalSessionName']+' · '+r['_display'][0] for r in agents)
+            report.lines[:0] = details
     except (localrig.Notice,RuntimeError,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as exc:
         return Report(['좌석 적용 상태 미확인','R 새로고침'],['좌석 조회 실패',str(exc)[:100]],unknown=1)
     if sys.platform.startswith('linux'):

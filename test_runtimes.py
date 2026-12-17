@@ -91,3 +91,52 @@ class RuntimeTests(unittest.TestCase):
             with self.assertRaises(localrig.Notice):
                 recovery.session_plan(row,tile=())
             guard.assert_called_once()
+
+    def test_runtime_report_is_separate_from_codex_version_coverage(self):
+        import management as mg
+        row = sample()
+        with patch.object(mg.fleet, 'all_rows', return_value=[row]), \
+             patch.object(mg.fleet, 'actual', side_effect=AssertionError('AGY version as Codex')), \
+             patch.object(localrig, 'run', return_value='active'):
+            report = mg.seats(None,'0.1.0')
+        self.assertIn('AGY 실행 1/1',report.lines[0])
+        self.assertEqual((report.unknown,report.pending),(0,0))
+        data = ('0.1.0','0.1.0',None,True)
+        self.assertIn('agy_versions',dict(mg.menu(data,report,'0','updates')))
+        self.assertIn('agy_repair',dict(mg.menu(data,report,'0','more')))
+        self.assertNotIn('agy_versions',dict(mg.menu(data,mg.Report([],[]),'0','updates')))
+
+    def test_agy_recovery_never_restarts_live_or_sleeping(self):
+        from unittest.mock import Mock
+        confirm = Mock(return_value=False)
+        rows = {1:sample(),2:dict(sample(),sessionStatus='exited',intentionallyStopped=True),
+                3:dict(sample(),sessionStatus='lost')}
+        with patch.object(localrig,'local_only'),patch.object(recovery,'roster',return_value=rows), \
+             patch.object(localrig,'rig',return_value=dict(origin='launched')), \
+             patch.object(localrig,'plan',return_value=True),patch.object(agy,'check_repair'), \
+             patch.object(agy,'proof'),patch.object(recovery,'idle_bridge'),patch.object(agy,'wake') as wake:
+            rows[('demo','lost')] = rows.pop(3)
+            result = recovery.agy_repair(Mock(),confirm)
+        self.assertIn('대화 ID 일치',result[0])
+        self.assertIn('중지 유지',result[1])
+        self.assertIn('취소',result[2])
+        confirm.assert_called_once()
+        wake.assert_not_called()
+
+    def test_maintenance_never_launches_with_work(self):
+        for change in [dict(pendingWorkCount=1),dict(needsAttention=True),dict(intentionallyStopped=True),
+                       dict(heldReason='protected'),dict(terminalActive=True)]:
+            row = dict(sample(),sessionStatus='lost',**change)
+            with patch.object(localrig,'local_only'), patch.object(localrig,'run') as run:
+                with self.assertRaises(localrig.Notice):
+                    agy.wake(row,lambda:row,None,repair=True)
+                run.assert_not_called()
+
+    def test_reboot_check_verifies_live_agy_only(self):
+        from unittest.mock import Mock
+        rows = {1:sample(),2:dict(sample(),sessionStatus='exited',intentionallyStopped=True)}
+        with patch.object(localrig,'local_only'),patch.object(recovery,'roster',return_value=rows), \
+             patch.object(localrig,'rig',return_value=dict(origin='launched')), \
+             patch.object(agy,'proof') as proof,patch.object(recovery,'idle_bridge',return_value=None):
+            self.assertIn('1/1',recovery.continuity_report(Mock())[0])
+            proof.assert_called_once_with(rows[1],'live',None)

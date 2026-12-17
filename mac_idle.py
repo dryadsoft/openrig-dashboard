@@ -69,10 +69,19 @@ def agy_verified(x, seat, procs=None):
     conversation(x)
     procs = tree(seat) if procs is None else procs
     ids = [pid for pid, cmd, _ in procs if cmd == 'agy']
-    if len(ids) != 1:
+    if len(ids) not in (1, 2):
         return False
-    command = run('ps', '-ww', '-p', ids[0], '-o', 'command=').strip()
     executable = str(Path.home() / '.local/bin/agy')
+    commands = {pid: run('ps', '-ww', '-p', pid, '-o', 'command=').strip() for pid in ids}
+    if len(ids) == 2:
+        updater = executable + ' --bg-updater --app_data_dir=antigravity-cli --gemini_dir=.gemini'
+        helpers = [pid for pid in ids if commands[pid] == updater]
+        if len(helpers) != 1:
+            return False
+        ids.remove(helpers[0])
+        if run('ps', '-p', helpers[0], '-o', 'ppid=').strip() != ids[0]:
+            return False
+    command = commands[ids[0]]
     if not command.startswith(executable + ' '):
         return False
     args = command[len(executable):].split()
@@ -88,7 +97,9 @@ def verify_agy_wake(before, after):
 
 def agy_prompt(screen):
     lines=screen.rstrip().splitlines()
-    return (len(lines)>=4 and lines[-3]=='> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)'
+    return (len(lines)>=4
+            and (lines[-3]=='> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)'
+                 or (lines[-3]=='>' and set(lines[-4])==set(lines[-2])=={'─'}))
             and lines[-1].startswith('? for shortcuts') and 'esc to interrupt' not in screen.lower())
 
 def identity(x):
@@ -142,10 +153,13 @@ def wake(team, seat, x, state, item, path):
             save(path,dict(state,phase='awake',item=qid))
             print('restored',seat,qid,flush=True)
             if item['state']=='pending' and pending_assignment(qid,item):
-                run('rig','send',seat,'Lead assignment '+qid+'. Read rig queue show '+qid+' --full --json, claim only if pending and assigned to you. Return results to your Lead and close after handoff.')
+                notify_assignment(seat, qid)
             return
         time.sleep(2)
     raise ValueError('readiness timeout')
+
+def notify_assignment(seat, qid):
+    run('rig','send',seat,'Lead assignment '+qid+'. Read rig queue show '+qid+' --full --json, claim only if pending and assigned to you. Return results to your Lead and close after handoff.')
 
 def pending_assignment(qid,item):
     return item['state']=='pending' and same_assignment(qid,item)

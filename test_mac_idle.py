@@ -415,6 +415,19 @@ class AgyContinuity(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'background process'):
             m.manual_agy_guard(self.row)
 
+    def test_background_updater_is_not_a_second_conversation(self):
+        self.tree.append(('3', 'agy', 128))
+        helper = str(self.home/'.local/bin/agy')+' --bg-updater --app_data_dir=antigravity-cli --gemini_dir=.gemini'
+        name = self.row['canonicalSessionName']
+        with patch.object(m,'run',side_effect=[self.command,helper,'2']):
+            self.assertTrue(m.agy_verified(self.row, name))
+        with patch.object(m,'run',side_effect=[self.command,helper,'99']):
+            self.assertFalse(m.agy_verified(self.row, name))
+        with patch.object(m,'run',side_effect=[self.command,self.command]):
+            self.assertFalse(m.agy_verified(self.row, name))
+        with self.assertRaisesRegex(ValueError,'background process'):
+            m.manual_agy_guard(self.row)
+
     def test_same_saved_and_live_conversation_required(self):
         m.verify_agy_wake(dict(self.row,sessionStatus='exited'), self.row)
         for command in [self.command.replace('saved-abc','other'),self.command+' --conversation other',

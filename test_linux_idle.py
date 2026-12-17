@@ -154,7 +154,7 @@ class LinuxAgyBridgeTests(unittest.TestCase):
             return self.clients
         if args[:2] == ("tmux","capture-pane"):
             return self.screen
-        self.assertEqual(args, (idle.RIG,"launch","rig1","operations.audit","--snapshot-id","snap1"))
+        self.assertEqual(args, (idle.RIG,"launch","rig1","operations.audit"))
         self.launches.append(args)
         self.node.update(sessionStatus="running", intentionallyStopped=False)
         with closing(self.conn()) as c, c:

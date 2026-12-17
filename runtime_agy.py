@@ -52,9 +52,32 @@ def proof(row, action, bridge=None):
         raise Notice('AGY 대화·프로세스·입력 상태 검증 실패 · 작업 보류') from exc
 
 
-def wake(row, lookup, bridge):
+def recoverable(row):
+    return (row.get('sessionStatus') in ('exited','lost') and row.get('intentionallyStopped') is False
+            and row.get('needsAttention') is False and not row.get('heldReason')
+            and not row.get('arbitratedNeedsInput') and not row.get('terminalActive')
+            and row.get('hasAssignedWork') is False and all(row.get(k) == 0 for k in (
+                'assignedWorkCount','pendingWorkCount','blockedWorkCount','inProgressWorkCount')))
+
+
+def check_repair(row):
+    name = row['canonicalSessionName']
+    if not recoverable(row) or any(name in (q.get('sourceSession'), q.get('destinationSession'),
+                                         q.get('returnRoute'), q.get('handedOffTo')) for q in localrig.queue()):
+        raise Notice('진행 중인 작업 또는 좌석 상태 확인 필요')
+    status = localrig.rig('seat','status',name)
+    typing = status.get('typingGuard') or {}
+    if (status.get('origin') != 'launched' or (status.get('nativeInput') or {}).get('unresolved') != []
+            or typing.get('pending') is not False or typing.get('heldCount') != 0
+            or localrig.rig('seat','held-messages',name).get('total') != 0):
+        raise Notice('입력·보류 메시지 또는 좌석 신원 미확인')
+
+
+def wake(row, lookup, bridge, *, repair=False):
     localrig.local_only()
-    if (row['sessionStatus'] != 'exited' or row.get('heldReason') or row.get('needsAttention')
+    if repair:
+        check_repair(row)
+    elif (row['sessionStatus'] != 'exited' or row.get('heldReason') or row.get('needsAttention')
             or not row.get('intentionallyStopped')):
         raise Notice('AGY 중지 상태 미확인 · 복구 메뉴에서 점검하세요')
     proof(row, 'saved', bridge)
@@ -66,14 +89,18 @@ def wake(row, lookup, bridge):
             or plan['nonTargetEffects']['mode'] != 'unchanged' or plan['nonTargetEffects']['affected']):
         raise Notice('AGY 개별 복원 계획 미확인')
     current = lookup()
-    if not same_conversation(row, current) or current.get('sessionStatus') != 'exited' or (
-            not current.get('intentionallyStopped') or current.get('needsAttention') or current.get('heldReason')):
+    if (not same_conversation(row, current) or current.get('sessionStatus') != row['sessionStatus']
+            or current.get('intentionallyStopped') != row['intentionallyStopped']
+            or current.get('needsAttention') or current.get('heldReason')):
         raise Notice('AGY 호출 전 좌석 상태 변경')
+    if repair:
+        check_repair(current)
     sessions = localrig.run('tmux', 'list-sessions', '-F', '#{session_name}').splitlines()
     if row['canonicalSessionName'] in sessions:
         raise Notice('AGY 터미널이 남아 있습니다 · 중복 호출 보류')
     localrig.local_only()
-    localrig.run(localrig.RIG, 'launch', team, node, '--snapshot-id', snapshot)
+    # Pinning an automatic periodic snapshot disables its stopped-seat carry.
+    localrig.run(localrig.RIG, 'launch', team, node)
     for delay in (0, 1, 2, 4, 8, 12, 15):
         time.sleep(delay)
         current = lookup()

@@ -4,13 +4,19 @@
 
 # OpenRig Dashboard
 
-**Linux & macOS** · Herdr TUI · v2.9.0
+**Linux & macOS** · Herdr TUI · v2.10.0
 
 The dashboard counts non-Kernel team seats. Recovery counts Codex seats including Kernel. Both show 휴면 for registered sleepers, 수동 중지 for manual stops, 오프라인 for disconnected seats and 확인 필요 for uncertain registrations. The Linux idle-bridge status action reads registrations without waking seats.
 
 Open a popup in Herdr to inspect local OpenRig teams, check the queue, assign work to a Lead, and wake idle workers. Each installation manages the computer it runs on. No SSH connection or central server is required. The dashboard interface is in Korean.
 
 **AGY support** · The dashboard labels macOS `agy-plain` and Linux `antigravity` as AGY. `W` checks the saved conversation before launch. `S` and `A` require existing on-demand integration, a verified live conversation, an empty prompt and an idle worker. Detach AGY terminals first. Mac workers require a prior registration. Unsupported runtimes cannot be launched or stopped from the dashboard.
+
+## AGY maintenance
+
+- `M` shows AGY separately from Codex version coverage. With an AGY seat present, open **업데이트 관리 → AGY 설치·배포 버전 확인** to compare the local CLI with Google's release manifest for this platform. This makes an HTTPS request only on demand. An unavailable manifest is reported as unknown. The installed executable may differ from a running seat. Updates are manual until rollback and session continuity are verified.
+- **고급 설정 → AGY 연결 점검·복구** checks live conversations and saved IDs. Intentional stops stay stopped. Only an unexpected outage with no work, held input or existing terminal can be restored after individual confirmation. Check the saved conversation again after launch. **재부팅 전 대화 점검** includes live AGY seats and skips intentional stops.
+- For an unconfirmed wake, check the original queue item and the current session first. Never use a fresh launch to resolve missing conversation evidence. An automatic periodic snapshot may carry the previous conversation only when OpenRig selects it automatically. Keep the local manager or Linux idle bridge connected. Claude and unknown runtimes have no sleep or recovery adapter.
 
 ## First session
 

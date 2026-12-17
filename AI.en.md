@@ -4,6 +4,12 @@
 
 Use this guide when operating the Herdr plugin `local.openrig` on a user's machine. For initial setup or key bindings, follow the installation steps above. This guide covers inspection, assignment, worker sleep and recovery after installation. The interface uses Korean labels.
 
+## AGY maintenance
+
+- `M` shows AGY separately from Codex version coverage. With an AGY seat present, open **업데이트 관리 → AGY 설치·배포 버전 확인** to compare the local CLI with Google's release manifest for this platform. This makes an HTTPS request only on demand. An unavailable manifest is reported as unknown. The installed executable may differ from a running seat. Updates are manual until rollback and session continuity are verified.
+- **고급 설정 → AGY 연결 점검·복구** checks live conversations and saved IDs. Intentional stops stay stopped. Only an unexpected outage with no work, held input or existing terminal can be restored after individual confirmation. Check the saved conversation again after launch. **재부팅 전 대화 점검** includes live AGY seats and skips intentional stops.
+- For an unconfirmed wake, check the original queue item and the current session first. Never use a fresh launch to resolve missing conversation evidence. An automatic periodic snapshot may carry the previous conversation only when OpenRig selects it automatically. Keep the local manager or Linux idle bridge connected. Claude and unknown runtimes have no sleep or recovery adapter.
+
 ## 1. Establish scope and identity
 
 - Identify the machine, account, team, seat, project path and requested action. Each Mac or Linux host has its own settings and queue. When both machines are in scope, verify each in its own shell.
