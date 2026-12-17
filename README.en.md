@@ -6,11 +6,13 @@
 
 # OpenRig Dashboard
 
-**Linux & macOS** · Herdr TUI · v2.4.7
+**Linux & macOS** · Herdr TUI · v2.4.8
 
 Open a popup in Herdr to inspect local OpenRig teams, check the queue, assign work to a Lead, and wake idle workers. Each installation manages the computer it runs on. No SSH connection or central server is required. The dashboard interface is in Korean.
 
 ## Recovery and version management
+
+**세션 종료·정리** checks one local Codex seat on Enter and again after Y. It stops an idle managed seat or clears stale bindings for a dead seat. Stored conversation history is retained. A stopped seat may need an explicit rig launch. Attached terminals, work, pending input and uncertain live identities prevent closure.
 
 Use **재부팅 전 대화 점검** before shutdown to compare managed Codex processes and saved conversations. This read-only check skips intentionally stopped seats and cannot guarantee a cold boot. For supported 0.178.0 workspace-write resumes the launcher translates absolute additional directories to writable roots without changing the sandbox or approval mode. Custom root lists are left untouched.
 

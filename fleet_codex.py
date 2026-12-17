@@ -46,6 +46,8 @@ def output(*args):
             code = error.get('code') or (error.get('error') or {}).get('code')
             if code=='settings_drift' and 'codex home' in str(error.get('message','')).lower():
                 code += ' · CODEX_HOME 불일치'
+            elif code=='settings_drift' and 'sandbox_workspace_write.writable_roots' in str(error.get('message','')):
+                code += ' · 쓰기 허용 경로 설정 차이 · 현재 좌석 유지'
         except (ValueError,AttributeError):
             code = None
         raise RuntimeError(code or 'OpenRig 응답을 확인하세요')

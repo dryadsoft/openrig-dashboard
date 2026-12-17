@@ -250,3 +250,57 @@ class RecoveryTests(unittest.TestCase):
                 r.mac_start_command('hook',None)
             runtime['source']='member'
             self.assertEqual(r.mac_start_command('hook',None),['hook'])
+
+    def session_fixture(self):
+        row = self.restart_fixture()
+        row.update(runtime='codex',resumeType='codex_id',agentActivity={'state':'idle'})
+        self.api.return_value['total'] = 0
+        self.enter_patch(patch.object(r,'live_codex_identity',return_value=True))
+        return row
+
+    def test_session_stop_requires_unattached_empty_prompt(self):
+        row = self.session_fixture()
+        for panes,screen in [('1 0 0','›'),('0 1 0','›'),('0 0 0','› draft'),
+                             ('0 0 0','›\nesc to interrupt'),('0 0 0\n0 0 0','›')]:
+            with patch.object(r.localrig,'run',side_effect=[row['canonicalSessionName'],panes,screen]):
+                with self.assertRaises(r.localrig.Notice):
+                    r.session_plan(row)
+        with patch.object(r.localrig,'run',side_effect=[row['canonicalSessionName'],'0 0 0','› Ask Codex to do anything']):
+            self.assertEqual(r.session_plan(row),'stop')
+
+    def test_connected_work_and_pending_input_protected(self):
+        row = self.session_fixture()
+        with patch.object(r.localrig,'queue',return_value=[dict(sourceSession=row['canonicalSessionName'])]):
+            with self.assertRaises(r.localrig.Notice):
+                r.session_plan(row)
+        for change in [dict(origin='claimed'),dict(total=1),dict(nativeInput={'unresolved':['prompt']})]:
+            with patch.dict(self.api.return_value,change), self.assertRaises(r.localrig.Notice):
+                r.session_plan(row)
+
+    def test_missing_tmux_only_cleans_dead_seat(self):
+        row = self.session_fixture()
+        with patch.object(r.localrig,'run',side_effect=r.subprocess.CalledProcessError(1,'tmux')):
+            with self.assertRaises(r.localrig.Notice):
+                r.session_plan(row)
+            row['sessionStatus']='lost'
+            self.assertEqual(r.session_plan(row),'clean')
+
+    def test_session_replacement_and_action_change_cancel(self):
+        row = self.session_fixture()
+        with self.assertRaises(r.localrig.Notice):
+            r.end_session(dict(row,resumeToken='other'),'stop')
+        with patch.object(r.localrig,'run',return_value='other'),self.assertRaises(r.localrig.Notice):
+            r.end_session(row,'stop')
+        self.assertFalse(any(call.args[1] in ('stop','clean') for call in self.api.call_args_list))
+
+    def test_native_cleanup_and_stop_readback(self):
+        row = self.session_fixture()
+        for action in ('clean','stop'):
+            with patch.object(r,'session_plan',return_value=action):
+                self.api.return_value = dict(ok=True)
+                self.rows.return_value = {('team','dev.lead'):dict(row,sessionStatus='exited',intentionallyStopped=True)}
+                self.assertIn(row['canonicalSessionName'],r.end_session(row,action))
+                self.assertEqual(self.api.call_args.args[:3],('seat',action,row['canonicalSessionName']))
+                self.rows.return_value = {('team','dev.lead'):row}
+                with self.assertRaises(r.localrig.Notice):
+                    r.end_session(row,action)

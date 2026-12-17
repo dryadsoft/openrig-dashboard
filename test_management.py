@@ -208,3 +208,11 @@ class ResumeSafety(unittest.TestCase):
             message = f.resume_failure(row)
             self.assertIn('--add-dir',message)
             self.assertNotIn('private',message)
+
+    def test_writable_roots_diagnostic(self):
+        failure = Mock(returncode=1,stdout=json.dumps(dict(code='settings_drift',
+                       message='change config sandbox_workspace_write.writable_roots')))
+        with patch.object(f.localrig,'local_only'),patch.object(f.subprocess,'run',return_value=failure):
+            reason=f.plan_refusal(f.output,f.restart_command('dev-lead@demo'))
+            self.assertIn('쓰기 허용 경로',reason)
+            self.assertIn('--plan',f.subprocess.run.call_args.args[0])

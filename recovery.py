@@ -1,5 +1,6 @@
 """Operator-triggered recovery on the local host."""
 from datetime import datetime, timezone
+import json
 import os
 import platform
 import stat
@@ -403,3 +404,98 @@ def continuity_report(progress):
         results.append(name+' · '+(reason or '대화 ID 일치'))
     return [f'대화 연결 {checked-failed}/{checked} · 확인 필요 {failed} · 중지 {skipped}',
             '읽기 전용 · 재실행 및 큐 변경 없음'] + results
+
+
+def session_rows():
+    localrig.local_only()
+    return sorted((r for r in roster(None).values()
+                   if r.get('runtime') == 'codex' and r.get('canonicalSessionName')
+                   and not (r.get('sessionStatus') == 'exited' and r.get('intentionallyStopped'))),
+                  key=lambda r: (r.get('sessionStatus') == 'running', r['canonicalSessionName']))
+
+
+def session_identity(row):
+    evidence = (row.get('identityVerdict') or {}).get('evidence') or {}
+    return (row['rigId'], row['nodeId'], row['canonicalSessionName'], row.get('sessionStartedAt'),
+            row.get('sessionStatus'), row.get('resumeToken'), evidence.get('registeredPane'),
+            evidence.get('observedPid'), (row.get('activityState') or {}).get('seq'))
+
+
+def session_plan(selected):
+    """Check the exact local seat again, including jobs outside the dashboard filter."""
+    localrig.local_only()
+    name = selected['canonicalSessionName']
+    row = roster(None).get((selected['rigName'], selected['logicalId']))
+    if (not row or row.get('runtime') != 'codex' or session_identity(row) != session_identity(selected)
+            or not name or name.startswith('-') or os.getenv('OPENRIG_SESSION_NAME') == name):
+        raise localrig.Notice('세션 변경 또는 현재 세션 · 목록을 갱신하세요')
+    if (row.get('assignedWorkCount') != 0 or row.get('inProgressWorkCount') != 0
+            or row.get('blockedWorkCount') != 0 or row.get('pendingWorkCount') != 0
+            or row.get('hasAssignedWork') is not False or row.get('heldReason')
+            or row.get('arbitratedNeedsInput') or any(
+                name in (q.get('sourceSession'),q.get('destinationSession')) for q in localrig.queue())):
+        raise localrig.Notice('연결된 작업 또는 보류 항목이 있어 보호합니다')
+    status = localrig.rig('seat','status',name)
+    guard = status.get('typingGuard') or {}
+    if (status.get('origin') != 'launched' or (status.get('nativeInput') or {}).get('unresolved') != []
+            or guard.get('pending') is not False or guard.get('heldCount') != 0
+            or localrig.rig('seat','held-messages',name).get('total') != 0):
+        raise localrig.Notice('관리 세션 신원, 입력 또는 보류 메시지를 확인하세요')
+    # The native clean operation also probes all historical bindings before writing.
+    try:
+        sessions = localrig.run('tmux','list-sessions','-F','#{session_name}').splitlines()
+    except subprocess.CalledProcessError:
+        # After a reboot tmux may have no server. Only offer native clean for
+        # an already non-running seat; OpenRig independently checks liveness.
+        if row.get('sessionStatus') in ('exited','lost','detached'):
+            return 'clean'
+        raise localrig.Notice('tmux 조회 실패 · 실행 중인 좌석 보호')
+    if name not in sessions:
+        if row.get('sessionStatus') not in ('exited','lost','detached','running'):
+            raise localrig.Notice('세션 상태 미확인 · 정리 보류')
+        return 'clean'
+    activity = row.get('activityState') or {}
+    if (row.get('sessionStatus') != 'running' or row.get('startupStatus') != 'ready'
+            or row.get('needsAttention') is not False or row.get('terminalActive') is not False
+            or row.get('intentionallyStopped') is not False or activity.get('backgroundWork')
+            or activity.get('activity') != 'idle-at-prompt' or (activity.get('needsInput') or {}).get('count') != 0
+            or (row.get('agentActivity') or {}).get('state') not in ('idle','unknown')
+            or (row.get('identityVerdict') or {}).get('verdict') != 'verified'):
+        raise localrig.Notice('실행 중이거나 유휴 상태 미확인 · 종료 보류')
+    panes = localrig.run('tmux','list-panes','-s','-t','='+name,'-F',
+                         '#{session_attached} #{pane_in_mode} #{pane_dead}').splitlines()
+    if panes != ['0 0 0']:
+        raise localrig.Notice('터미널 연결 또는 여러 창 감지 · 종료 보류')
+    if not live_codex_identity(row,None):
+        raise localrig.Notice('현재 대화와 저장 ID 연결 미확인 · 종료 보류')
+    screen = localrig.run('tmux','capture-pane','-pt','='+name+':')
+    prompts = [line.strip() for line in screen.splitlines() if line.lstrip().startswith('›')]
+    if (not prompts or prompts[-1] not in ('›','› Ask Codex to do anything')
+            or 'esc to interrupt' in screen.lower() or 'background terminal' in screen.lower()):
+        raise localrig.Notice('빈 입력창 확인 실패 · 종료 보류')
+    return 'stop'
+
+
+def end_session(row, action):
+    if action not in ('clean','stop') or session_plan(row) != action:
+        raise localrig.Notice('상태 변경 · 종료하지 않았습니다')
+    name = row['canonicalSessionName']
+    localrig.local_only()
+    try:
+        result = localrig.rig('seat',action,name,'--reason','Herdr operator confirmed session '+action)
+        if result.get('ok') is not True:
+            raise localrig.Notice('OpenRig가 처리를 거부했습니다 · 목록을 갱신하세요')
+        current = roster(None).get((row['rigName'],row['logicalId']))
+        if (not current or current.get('nodeId') != row['nodeId']
+                or current.get('sessionStatus') not in ('exited','lost','detached')
+                or (action == 'stop' and current.get('intentionallyStopped') is not True)):
+            raise localrig.Notice('종료 상태 미확인 · 다시 실행하기 전에 목록을 갱신하세요')
+    except subprocess.CalledProcessError as exc:
+        try:
+            code = json.loads(exc.stdout or '{}').get('code')
+        except (ValueError, AttributeError):
+            code = None
+        if code == 'nothing_to_clean':
+            return name+' · 정리할 연결 기록 없음'
+        raise localrig.Notice('종료 결과 미확인 · 목록을 갱신하세요') from exc
+    return name+(' · 끊긴 연결 정리 완료' if action == 'clean' else ' · 종료 확인')

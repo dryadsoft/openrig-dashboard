@@ -788,6 +788,82 @@ def blocked_panel(win):
         win.timeout(250)
 
 
+def session_panel(win):
+    import recovery
+    index = 0
+    message = ''
+    refresh = True
+    try:
+        while True:
+            if refresh:
+                rows = recovery.session_rows()
+                index = min(index, max(0,len(rows)-1))
+                refresh = False
+            h,w = win.getmaxyx()
+            win.erase()
+            put(win,0,1,'세션 종료·정리  /  로컬 Codex',1,True)
+            put(win,1,1,'연결이 끊겨도 자동 종료하지 않습니다.',3)
+            size = max(1,h-8)
+            start = max(0,index-size+1)
+            if not rows:
+                put(win,3,1,'정리할 세션이 없습니다.',2)
+            for i,row in enumerate(rows[start:start+size],start):
+                if row['sessionStatus'] != 'running':
+                    state = '끊김'
+                elif (row.get('identityVerdict') or {}).get('verdict') != 'verified':
+                    state = '점검'
+                elif row.get('assignedWorkCount') or row.get('terminalActive'):
+                    state = '보호'
+                else:
+                    state = '실행'
+                title = state+'  '+queue_text(row['canonicalSessionName'])
+                put(win,3+i-start,1,('› ' if i == index else '  ')+title,5 if i == index else 1)
+            if rows:
+                selected = rows[index]
+                put(win,h-5,1,'시작  '+queue_text(selected.get('sessionStartedAt') or '미확인'),3)
+            for i,part in enumerate(wrap(message or 'Enter로 작업·입력·터미널 상태를 검사합니다.',w-3)[:3]):
+                put(win,h-4+i,1,part,2)
+            put(win,h-1,1,'↑↓ 선택  Enter 검사  R 갱신  Esc 뒤로',1)
+            win.refresh()
+            win.timeout(-1)
+            key = win.get_wch()
+            if key in ('\x1b','x','X','\x03'):
+                return
+            if key in ('r','R'):
+                refresh = True
+                message = ''
+            if key in (c.KEY_DOWN,c.KEY_UP,'\t') and rows:
+                index = (index+(-1 if key == c.KEY_UP else 1)) % len(rows)
+                message = ''
+            if key not in ('\n','\r',c.KEY_ENTER) or not rows:
+                continue
+            try:
+                action = recovery.session_plan(selected)
+                if action == 'clean':
+                    title = '끊긴 연결 기록 정리'
+                    detail = '남은 연결 정보를 정리합니다. 좌석은 다시 실행하지 않습니다.'
+                else:
+                    title = '실행 중인 세션 종료'
+                    detail = '이 좌석의 Codex와 tmux를 종료합니다. 직접 다시 시작할 때까지 중지될 수 있습니다.'
+                lines = [queue_text(selected['canonicalSessionName']), detail,
+                         '저장된 대화와 좌석 등록은 삭제하지 않습니다.']
+                if selected['rigName'] == 'kernel':
+                    lines.append('Kernel 기능 일부를 사용할 수 없게 됩니다.')
+                win.pending.clear()
+                c.flushinp()
+                if ask(win,title,'\n'.join(lines)):
+                    message = recovery.end_session(selected,action)
+                else:
+                    message = '취소했습니다.'
+            except Notice as exc:
+                message = str(exc)
+            except (KeyError,ValueError,OSError,subprocess.SubprocessError):
+                message = '세션 상태 미확인 · 목록을 다시 확인하세요.'
+            refresh = True
+    finally:
+        win.timeout(250)
+
+
 def management_panel(win,dedicated=False):
     import management as mg
     import recovery
@@ -893,6 +969,8 @@ def management_panel(win,dedicated=False):
                     if confirm(title,['이 장비의 데몬과 Kernel, Lead를 복구합니다.',
                                       '실행 중인 좌석은 유지합니다.']):
                         result=recovery.recover(progress,cancel)
+                elif action=='sessions':
+                    session_panel(win)
                 elif action=='continuity':
                     result=recovery.continuity_report(progress)
                 elif action=='diagnose':
