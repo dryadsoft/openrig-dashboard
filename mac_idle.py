@@ -7,6 +7,9 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
+import sqlite3
+from contextlib import closing
 import subprocess
 import sys
 import time
@@ -14,7 +17,7 @@ import time
 ROOT = Path.home() / '.local/share/openrig/on-demand'
 DELAY = 900
 TAG = 'on-demand'
-SEAT_ADDRESS = re.compile(r'dev-[a-z0-9_-]+@[a-z][a-z0-9_-]*')
+SEAT_ADDRESS = re.compile(r'[a-z][a-z0-9_-]*@[a-z][a-z0-9_-]*')
 PHASES = {'armed', 'awake', 'cancelled', 'error', 'launching', 'stopped', 'stopping'}
 TRANSIENT = {'seat or lead busy','team work','sampling gap','new activity','recent client',
              'pending follow-up','held message','draft or active terminal','background process',
@@ -40,24 +43,48 @@ def nodes(team):
     return {x['canonicalSessionName']: x for x in rig('ps','--nodes','--rig',team,'--full')}
 
 def agy(x):
-    return x.get('runtime')=='agy-plain' and x.get('logicalId')=='dev.agy'
+    return x.get('runtime') == 'agy-plain'
 
 def conversation(x):
-    token=x['resumeToken']
-    check(x['resumeType']=='community:agy-plain' and re.fullmatch('[a-zA-Z0-9-]+',token),
+    token = x.get('resumeToken')
+    check(agy(x) and x.get('resumeType') == 'community:agy-plain'
+          and isinstance(token, str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9-]{0,199}', token),
           'unknown AGY conversation')
-    db=Path.home()/'.gemini/antigravity-cli/conversations'/(token+'.db')
-    check(db.is_file() and db.stat().st_size>0,'missing AGY conversation')
+    db = Path.home() / '.gemini/antigravity-cli/conversations' / (token + '.db')
+    check(db.resolve() == db, 'unexpected AGY conversation path')
+    try:
+        info = db.lstat()
+        check(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o022,
+              'unknown AGY conversation file')
+        with closing(sqlite3.connect(db.as_uri()+'?mode=ro&immutable=1', uri=True)) as connection:
+            check(connection.execute('SELECT cascade_id FROM trajectory_meta LIMIT 2').fetchall()
+                  == [(token,)], 'different AGY conversation')
+    except (FileNotFoundError, sqlite3.Error):
+        raise ValueError('missing AGY conversation') from None
     return db
 
-def agy_verified(x,seat):
-    procs=tree(seat)
-    ids=[pid for pid,cmd,_ in procs if cmd=='agy']
-    if len(ids)!=1:
+def agy_verified(x, seat, procs=None):
+    if not agy(x) or x.get('canonicalSessionName') != seat or not SEAT_ADDRESS.fullmatch(seat):
         return False
-    args=run('ps','-p',ids[0],'-o','command=').split()
-    return (args[0]==str(Path.home()/'.local/bin/agy') and '--conversation' in args
-            and args[args.index('--conversation')+1:][:1]==[x['resumeToken']])
+    conversation(x)
+    procs = tree(seat) if procs is None else procs
+    ids = [pid for pid, cmd, _ in procs if cmd == 'agy']
+    if len(ids) != 1:
+        return False
+    command = run('ps', '-ww', '-p', ids[0], '-o', 'command=').strip()
+    executable = str(Path.home() / '.local/bin/agy')
+    if not command.startswith(executable + ' '):
+        return False
+    args = command[len(executable):].split()
+    flags = [i for i, arg in enumerate(args) if arg == '--conversation' or arg.startswith('--conversation=')]
+    return (len(flags) == 1 and args[flags[0]:flags[0]+2] == ['--conversation', x['resumeToken']])
+
+def verify_agy_wake(before, after):
+    name = before['canonicalSessionName']
+    check(agy(before) and agy(after) and after['sessionStatus'] == 'running'
+          and after['startupStatus'] == 'ready' and after.get('needsAttention') is False
+          and before['rigName'] == after['rigName'] and identity(before) == identity(after)
+          and agy_verified(after, name), 'different or unverified AGY conversation')
 
 def agy_prompt(screen):
     lines=screen.rstrip().splitlines()
@@ -89,6 +116,16 @@ def wake(team, seat, x, state, item, path):
     check((interrupted or (state['phase']=='stopped' and x['intentionallyStopped']
           and x['sessionStatus']=='exited')) and not x['needsAttention']
           and identity(x)==state['id'], 'changed stopped seat')
+    if agy(x) or not seat.startswith('dev-'):
+        fresh = nodes(team)
+        current = fresh[seat]
+        check(agy(x) and agy(current) and identity(current) == state['id']
+              and current['sessionStatus'] == x['sessionStatus']
+              and current['intentionallyStopped'] == x['intentionallyStopped']
+              and not current['needsAttention'] and not current['heldReason'], 'changed stopped seat')
+        check_worker_role(current, item['sourceSession'], fresh)
+        sessions = run('tmux', 'list-sessions', '-F', '#{session_name}').splitlines()
+        check(seat not in sessions, 'live terminal exists for inactive seat')
     qid = item['qitemId']
     check(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,199}', qid), 'bad id')
     args = plan(team,x,state['snapshot'])
@@ -99,6 +136,8 @@ def wake(team, seat, x, state, item, path):
     for _ in range(40):
         y=nodes(team)[seat]
         if y['sessionStatus']=='running' and y['startupStatus']=='ready' and (agy_verified(y,seat) if agy(y) else (y.get('identityVerdict') or {}).get('verdict')=='verified'):
+            if agy(x):
+                verify_agy_wake(x, y)
             check(identity(y)==state['id'], 'different conversation')
             save(path,dict(state,phase='awake',item=qid))
             print('restored',seat,qid,flush=True)
@@ -149,7 +188,7 @@ def failed_shell(x,seat):
     return procs[0][0],lines
 
 def recover(seat):
-    check(SEAT_ADDRESS.fullmatch(seat), 'invalid seat')
+    check(is_worker_name(seat) and seat.startswith('dev-'), 'invalid seat')
     item=assignment(seat)
     team,lead,_=route(item)
     path=ROOT/(seat+'.json')
@@ -185,16 +224,38 @@ def recover(seat):
         state=dict(state,phase='awake')
     wake(team,seat,x,state,item,path)
 
+def is_worker_name(name):
+    if not isinstance(name, str) or not SEAT_ADDRESS.fullmatch(name):
+        return False
+    member, team = name.split('@')
+    return team not in ('kernel', 'coordination') and not re.search(r'(^|[-_])lead($|[-_])', member)
+
+def check_worker_role(x, lead=None, rows=None):
+    from localrig import discover, load_roles
+    team, logical = x['rigName'], x['logicalId']
+    name = x['canonicalSessionName']
+    check(is_worker_name(name) and name.endswith('@' + team) and x.get('nodeKind') == 'agent'
+          and name != os.getenv('OPENRIG_SESSION_NAME'), 'protected seat')
+    members = {name: x} if rows is None else rows
+    roster = {(row['rigName'], row['logicalId']): row for row in members.values()}
+    _, leaders = discover(roster, load_roles())
+    check((team, logical) not in leaders, 'protected seat')
+    if lead is not None:
+        leader = members.get(lead) or {}
+        check((team, leader.get('logicalId')) in leaders and leader.get('nodeKind') == 'agent', 'unverified Lead')
+
 def route(item):
-    seat=item['destinationSession']
-    member,team=seat.split('@')
-    lead=item['sourceSession']
-    check(all(re.fullmatch('[a-z][a-z0-9_-]*',s) for s in (member,team)),
-          'invalid address')
-    check(team not in ('kernel','coordination') and lead.endswith('-lead@'+team)
-          and lead.count('@')==1 and member.startswith('dev-') and 'lead' not in member
-          and TAG in (item['tags'] or []), 'not a managed task')
-    return team,lead,seat
+    seat, lead = item.get('destinationSession'), item.get('sourceSession')
+    check(is_worker_name(seat) and isinstance(lead, str) and SEAT_ADDRESS.fullmatch(lead)
+          and lead != seat and TAG in (item.get('tags') or []), 'not a managed task')
+    member, team = lead.split('@')
+    check(seat.endswith('@' + team), 'not a managed task')
+    if member != 'lead' and not member.endswith('-lead'):
+        rows = nodes(team)
+        worker = rows.get(seat) or {}
+        check(agy(worker), 'not a managed task')
+        check_worker_role(worker, lead, rows)
+    return team, lead, seat
 
 def idle_candidate(x):
     a=x['activityState']
@@ -243,9 +304,40 @@ def codex_prompt(seat):
           and 'background terminal' not in screen.lower(),'draft or active terminal')
     return screen
 
+def manual_agy_guard(row):
+    """Check a freshly sampled AGY worker. Return a comparable pre-stop stamp."""
+    check_worker_role(row)
+    seat = row['canonicalSessionName']
+    check(agy(row) and idle_candidate(row) and not row.get('arbitratedNeedsInput')
+          and all(row.get(key) == 0 for key in ('assignedWorkCount', 'pendingWorkCount',
+                                                'inProgressWorkCount', 'blockedWorkCount')), 'seat or lead busy')
+    activity = row['activityState']
+    check(activity.get('activity') != 'working' or activity.get('decidedBy') == 'window-sampling',
+          'AGY input or work')
+    status = rig('seat', 'status', seat)
+    typing = status.get('typingGuard') or {}
+    check(status.get('origin') == 'launched' and (status.get('nativeInput') or {}).get('unresolved') == []
+          and typing.get('heldCount') == 0 and typing.get('pending') is False, 'held input or adopted')
+    check(rig('seat', 'held-messages', seat).get('total') == 0, 'held message')
+    from localrig import queue
+    check(not any(seat in (q['sourceSession'], q['destinationSession']) for q in queue()), 'pending follow-up')
+    panes = run('tmux', 'list-panes', '-s', '-t', '=' + seat, '-F',
+                '#{session_attached} #{pane_in_mode} #{pane_dead}').splitlines()
+    check(panes == ['0 0 0'], 'recent client')
+    procs = tree(seat)
+    check(sorted(cmd for _, cmd, _ in procs) == ['agy', 'zsh'], 'AGY background process')
+    check(agy_verified(row, seat, procs), 'unknown AGY conversation')
+    screen = run('tmux', 'capture-pane', '-pt', '=' + seat + ':')
+    check(agy_prompt(screen), 'AGY input or work')
+    return [identity(row), conversation(row).stat().st_mtime_ns, row.get('sessionStartedAt'),
+            [pid for pid, _, _ in procs], hashlib.sha256(screen.encode()).hexdigest()]
+
 def guard(team,lead,seat):
     rows=nodes(team)
     x=rows[seat]
+    if agy(x) or not seat.startswith('dev-'):
+        check(agy(x), 'not a managed worker')
+        check_worker_role(x, lead, rows)
     # Periodic tmux redraws can briefly make a stopped Codex turn look busy.
     # Require a fresh, fully idle observation after such a pulse.
     observed=[x,rows[lead]]
@@ -262,6 +354,8 @@ def guard(team,lead,seat):
         refreshed=[x,rows[lead]]
         check(all(idle(node) for node in refreshed),'seat or lead busy')
     check(not any(r['hasAssignedWork'] for r in rows.values()),'team work')
+    if agy(x):
+        return x, manual_agy_guard(x)
     status=rig('seat','status',seat)
     check(status['origin']=='launched' and not status['nativeInput']['unresolved']
           and not status['typingGuard']['heldCount'] and not status['typingGuard']['pending'],
@@ -272,12 +366,6 @@ def guard(team,lead,seat):
     activity=[int(line.split()[1]) for line in clients if line.split()[0]==seat]
     # Client timestamps are in the stamp. Any change resets the full idle interval.
     procs=tree(seat)
-    if agy(x):
-        check(sorted(cmd for _,cmd,_ in procs)==['agy','zsh'],'AGY background process')
-        screen=run('tmux','capture-pane','-pt','='+seat+':')
-        check(agy_prompt(screen),'AGY input or work')
-        return x,[identity(x),conversation(x).stat().st_mtime_ns,activity,
-                  [p for p,_,_ in procs],hashlib.sha256(screen.encode()).hexdigest()]
     allowed={'zsh','sh','bash','codex','node','node_repl','SkyComputerUseClient',
              'server-sequential-thinking','context7-mcp@latest','codex-code-mode-host'}
     check(all(cmd in allowed for _,cmd,_ in procs) and sum(cmd=='codex' for _,cmd,_ in procs)==1,
@@ -308,7 +396,12 @@ def stop_verified(team,lead,seat,x,stamp,qid,path,reason):
                 since=dt.datetime.now(dt.timezone.utc).isoformat().replace('+00:00','Z'))
     save(path,record)
     result=rig('seat','stop',seat,'--reason','Lead handoff '+qid+' complete, '+reason)
-    check(result['ok'] and nodes(team)[seat]['intentionallyStopped'],'stop uncertain')
+    check(result['ok'], 'stop uncertain')
+    current = nodes(team)[seat]
+    check(current['intentionallyStopped'], 'stop uncertain')
+    if agy(x):
+        check(agy(current) and current['sessionStatus'] == 'exited' and not current['needsAttention']
+              and not current['heldReason'] and identity(current) == record['id'], 'changed stopped seat')
     save(path,dict(record,phase='stopped'))
     print('stopped',seat,qid)
 
@@ -333,6 +426,10 @@ def manage(item):
         if item['state']=='pending' and qid!=state['item'] and item['tsCreated']>state['since']:
             rows=nodes(team)
             if rows[seat]['sessionStatus']=='running':
+                if agy(rows[seat]):
+                    check_worker_role(rows[seat], lead, rows)
+                    check(identity(rows[seat]) == state['id'] and agy_verified(rows[seat], seat),
+                          'different or unverified AGY conversation')
                 save(path,dict(state,phase='awake',item=qid,stamp=None))
                 return
             check(lead in rows and rows[lead]['sessionStatus']=='running','missing lead')

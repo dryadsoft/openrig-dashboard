@@ -41,7 +41,7 @@ rig queue list -A --limit 1000 --json
 | Register projects | Browse with `+` or scan an explicit scope with Ctrl+F. Mark with Space, review with Tab and save with F2. | Reopen the list. When it says pj 공유, edits and removals also affect pj on that machine. Unregistering leaves folders intact. |
 | Assign a job | Select a ready Lead, press `Q`, enter the request, press Enter, review the target and path, then confirm with Y. | Check the destination, ID and queue state. Report acceptance separately from completion. |
 | Wake or stop one seat | `W` wakes a restorable seat. `S` stops the focused eligible idle worker. | Refresh and check running status and readiness, or stopped status and wake registration. |
-| Stop idle workers in bulk | `A` includes eligible idle Codex workers across local teams. It excludes Leads and Kernel. | Check the full list, tiles marked for disconnection and wake instructions. Record successes, exclusions and unresolved stops separately. |
+| Stop idle workers in bulk | `A` includes eligible idle Codex and AGY workers across local teams. It excludes Leads and Kernel. | Check the full list, tiles marked for disconnection and wake instructions. Record successes, exclusions and unresolved stops separately. |
 | Handle a blocked item | Open `B`, inspect the reason and remaining work, choose resume or close and review the explanation. | Recheck the item ID and state. Stop if operator identity verification fails. |
 | Recover | Open `M`, select 점검 및 자동 복구 and press Enter to review the plan. For inspection only, stop before Y. | Recheck runtime versions, conversation continuity and outstanding issues. Review connection loss separately before daemon restart. |
 

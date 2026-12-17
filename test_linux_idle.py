@@ -2,7 +2,7 @@ import io
 import json
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import ExitStack, closing, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -79,3 +79,148 @@ class LinuxIdleTests(unittest.TestCase):
             ):
                 self.assertEqual(idle.cli([mode]), 0)
                 run.assert_called_once_with(mode)
+
+
+class LinuxAgyBridgeTests(unittest.TestCase):
+    def setUp(self):
+        import sqlite3
+
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.home = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=Path.home())))
+        self.name = "operations-audit@demo"
+        self.digest = idle.sha(b"saved-id")
+        self.node = dict(canonicalSessionName=self.name, runtime="antigravity",
+                         resumeType="community:antigravity", resumeTokenPresent=True,
+                         sessionStatus="running", intentionallyStopped=False, rigName="demo",
+                         rigId="rig1", logicalId="operations.audit", uid="n1", leader=False,
+                         startupStatus="ready", needsAttention=False, hasAssignedWork=False,
+                         assignedWorkCount=0, pendingWorkCount=0, lifecycleState="running",
+                         activity="idle", agentActivity={"state":"unknown"}, identityVerdict=None)
+        lead = dict(self.node, leader=True, runtime="codex", identityVerdict={"verdict":"verified"})
+        self.group = {self.name: self.node, "lead@demo": lead}
+        self.status = dict(origin="launched", restore_outcome="resumed", nativeInput={"unresolved":[]},
+                           typingGuard={"pending":False, "heldCount":0},
+                           activityState={"activity":"idle-at-prompt", "needsInput":{"count":0}})
+        self.conn = lambda: sqlite3.connect(self.home / "rig.sqlite")
+        with closing(self.conn()) as c, c:
+            c.executescript("""
+                create table sessions(id,created_at,resume_token,origin,intentionally_stopped,
+                    resume_last_probe_status,node_id);
+                create table nodes(id,account_home,restore_policy);
+                create table events(node_id,type,seq,payload);
+                insert into nodes values('n1',null,'resume_if_possible');
+                insert into sessions values('s1','2026','saved-id','launched',0,null,'n1');
+            """)
+        self.native = self.home / ".gemini/antigravity-cli/conversations/saved-id.db"
+        self.native.parent.mkdir(parents=True)
+        with closing(sqlite3.connect(self.native)) as c, c:
+            c.executescript("create table trajectory_meta(cascade_id);"
+                            "insert into trajectory_meta values('saved-id');")
+        self.proc = self.home / "proc/21"
+        (self.proc / "task/21").mkdir(parents=True)
+        (self.proc / "task/21/children").write_text("")
+        (self.proc / "comm").write_text("agy")
+        (self.proc / "environ").write_bytes(("OPENRIG_SESSION_NAME="+self.name).encode()+b"\0")
+        (self.proc / "stat").write_text("21 (agy) "+" ".join(["0"]*20))
+        executable = self.home / ".local/bin/agy"
+        executable.parent.mkdir(parents=True)
+        executable.touch(mode=0o700)
+        (self.proc / "exe").symlink_to(executable)
+        (self.proc / "cmdline").write_bytes(b"agy\0--conversation\0saved-id\0")
+        self.screen = "---\n> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)\n---\n? for shortcuts"
+        self.clients = ""
+        self.queue = []
+        self.launches = []
+        for key, value in dict(HOME=self.home, STATE=self.home, PROC=self.home/"proc",
+                               db=self.conn, fleet=lambda:self.group, topology=lambda g:{"demo":g},
+                               rig=self.rig, run=self.run_command, rows=lambda:self.queue).items():
+            stack.enter_context(patch.object(idle, key, value))
+
+    def rig(self, *args):
+        if args[:2] == ("seat","status"):
+            return self.status
+        if args[:2] == ("seat","held-messages"):
+            return {"total":0}
+        self.assertEqual(args, ("launch","rig1","operations.audit","--plan"))
+        return dict(ok=True, planOnly=True, snapshotSelection={"snapshotId":"snap1"},
+                    nonTargetEffects={"mode":"unchanged","affected":[]},
+                    targetNodes=[dict(logicalId="operations.audit", nodeId="n1")])
+
+    def run_command(self, *args, timeout=None):
+        if args[:2] == ("tmux","list-panes"):
+            return "100 100 0 0 21 %1"
+        if args[:2] == ("tmux","list-clients"):
+            return self.clients
+        if args[:2] == ("tmux","capture-pane"):
+            return self.screen
+        self.assertEqual(args, (idle.RIG,"launch","rig1","operations.audit","--snapshot-id","snap1"))
+        self.launches.append(args)
+        self.node.update(sessionStatus="running", intentionallyStopped=False)
+        with closing(self.conn()) as c, c:
+            c.execute("update sessions set intentionally_stopped=0")
+        return ""
+
+    def bridge(self, action, *args):
+        return idle.dashboard(action, self.name, "rig1", "n1", self.digest, *args)
+
+    def stop_seat(self, reason):
+        self.node.update(sessionStatus="exited", intentionallyStopped=True)
+        with closing(self.conn()) as c, c:
+            c.execute("update sessions set intentionally_stopped=1")
+            c.execute("insert into events values('n1','session.stopped',1,?)",
+                      (json.dumps(dict(sessionId="s1",reason=reason)),))
+
+    def test_batch_sleep_register_and_queue_wake_same_conversation(self):
+        ticket = self.bridge("prepare")
+        self.stop_seat("OpenRig Dashboard batch sleep "+ticket)
+        self.queue.append(dict(destinationSession=self.name,state="pending"))
+        self.assertEqual(self.bridge("saved"), "saved")
+        self.assertEqual(self.bridge("register", ticket), "registered")
+        self.assertTrue(idle.wake(self.node, True, True).startswith("resumed verified"))
+        self.assertEqual(len(self.launches), 1)
+        self.assertEqual(self.bridge("live"), "live")
+
+    def test_prepare_protects_queue_input_and_unrecognized_runtime(self):
+        self.queue.append(dict(state="blocked",returnRoute=self.name))
+        with self.assertRaisesRegex(ValueError, "linked queue"):
+            self.bridge("prepare")
+        self.queue.clear()
+        self.clients = self.name
+        with self.assertRaisesRegex(ValueError, "not idle"):
+            self.bridge("prepare")
+        self.clients = ""
+        self.status["typingGuard"]["pending"] = True
+        with self.assertRaisesRegex(ValueError, "not idle"):
+            self.bridge("prepare")
+        self.status["typingGuard"]["pending"] = False
+        self.screen = self.screen.replace("> Auto mode:", "> unsent draft")
+        with self.assertRaisesRegex(ValueError, "not idle"):
+            self.bridge("prepare")
+        self.node["resumeType"] = "community:unknown"
+        with self.assertRaisesRegex(ValueError, "unmanaged"):
+            self.bridge("prepare")
+
+    def test_process_and_native_conversation_must_match(self):
+        args = self.proc/"cmdline"
+        for cmd in (b"agy\0", b"agy\0--conversation\0other\0",
+                    b"agy\0--conversation=saved-id\0-r\0other\0"):
+            args.write_bytes(cmd)
+            with self.assertRaisesRegex(ValueError, "live conversation"):
+                self.bridge("live")
+        args.write_bytes(b"agy\0--conversation=saved-id\0")
+        (self.proc/"environ").write_bytes(b"OPENRIG_SESSION_NAME=elsewhere\0")
+        with self.assertRaisesRegex(ValueError, "live conversation"):
+            self.bridge("live")
+        self.stop_seat("operator stop")
+        import sqlite3
+        with closing(sqlite3.connect(self.native)) as c, c:
+            c.execute("update trajectory_meta set cascade_id='other'")
+        with self.assertRaisesRegex(ValueError, "native conversation"):
+            self.bridge("saved")
+        self.native.rename(self.native.with_suffix(".db-wal"))
+        with self.assertRaises(ValueError):
+            self.bridge("saved")
+        self.native.symlink_to(self.native.with_suffix(".db-wal"))
+        with self.assertRaisesRegex(ValueError, "symlink"):
+            self.bridge("saved")

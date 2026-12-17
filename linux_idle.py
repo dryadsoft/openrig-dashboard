@@ -7,6 +7,8 @@ import os
 from contextlib import closing
 from pathlib import Path
 import re
+import shutil
+import sqlite3
 import sys
 import time
 
@@ -37,13 +39,14 @@ from linux_host import (
 
 TIMEOUT = 900
 TRACK_QUIET = False
+PROC = Path("/proc")
 
 
 def generation(n):
     with closing(db()) as c:
         row = c.execute(
             """select s.id,s.created_at,s.resume_token,s.origin,s.intentionally_stopped,
-                        s.resume_last_probe_status, n.account_home from sessions s join nodes n on n.id=s.node_id
+                        s.resume_last_probe_status, n.account_home, n.restore_policy from sessions s join nodes n on n.id=s.node_id
                         where n.id=? order by s.created_at desc,s.rowid desc limit 1""",
             (n["uid"],),
         ).fetchone()
@@ -66,13 +69,16 @@ def generation(n):
                 f.is_file() and not f.is_symlink() and f.stat().st_size
                 for f in (base / "sessions").glob("*/*/*/*-" + token + ".jsonl")
             )
-        if n["resumeType"] == "community:antigravity":
-            ok = any(
-                f.is_file() and f.stat().st_size
-                for f in (HOME / ".gemini/antigravity-cli/conversations").glob(
-                    token + ".*"
-                )
-            )
+        if agy(n) and row[7] == "resume_if_possible":
+            store = Path(row[6]) if row[6] else HOME
+            path = clean_file(store / ".gemini/antigravity-cli/conversations" / (token + ".db"))
+            # Read only the durable file. WAL-only conversation evidence cannot prove a restore.
+            try:
+                with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)) as native:
+                    ok = native.execute("select 1 from trajectory_meta where cascade_id=? limit 1",
+                                        (token,)).fetchone() is not None
+            except sqlite3.DatabaseError:
+                ok = False
     require(ok and n.get("resumeTokenPresent"), "native conversation unconfirmed")
     return row[0], row[1], sha(token.encode()), event
 
@@ -90,13 +96,18 @@ def managed(n, g):
     return value == n["rigId"] and initial.get(n["uid"]) == [g[1], ev[0]]
 
 
+def agy(n):
+    return n.get("runtime") == "antigravity" and n.get("resumeType") == "community:antigravity"
+
+
 def verified(n):
     return (
         n["sessionStatus"] == "running"
         and n["startupStatus"] == "ready"
-        and n.get("identityVerdict", {}).get("verdict") == "verified"
         and n.get("resumeTokenPresent")
         and not n["needsAttention"]
+        and (n.get("identityVerdict") or {}).get("verdict") != "mismatch"
+        and (agy_live(n) if agy(n) else (n.get("identityVerdict") or {}).get("verdict") == "verified")
     )
 
 
@@ -122,23 +133,43 @@ def evidence_window(active=None):
     return (rows() if active is None else active) + rows(True, since=cutoff)
 
 
-def process_tree(pid, n):
+def process_tree(pid, n, quiet=False):
     expected = {"codex": "codex", "antigravity": "agy"}.get(n["runtime"])
     require(expected, "unsupported runtime identity")
     key = ("OPENRIG_SESSION_NAME=" + n["canonicalSessionName"]).encode()
+    digest = generation(n)[2] if agy(n) else None
     pending = [pid]
+    seen = set()
     found = []
     while pending:
-        p = Path("/proc", pending.pop())
+        p = PROC / pending.pop()
+        require(p.name.isdecimal() and p.name not in seen and len(seen) < 256, "unexpected process tree")
+        seen.add(p.name)
         require(p.stat().st_uid == os.getuid(), "process owner changed")
         proc = (p / "comm").read_text().strip()
         if proc == expected and key in (p / "environ").read_bytes().split(b"\0"):
+            if digest:
+                executable = (p / "exe").resolve(strict=True)
+                args = (p / "cmdline").read_bytes().split(b"\0")
+                binaries = [HOME / ".local/bin/agy"]
+                installed = shutil.which("agy")
+                if installed:
+                    binaries.append(Path(installed))
+                require(any(binary.is_file() and binary.samefile(executable) for binary in binaries)
+                        and executable.stat().st_uid in (0, os.getuid())
+                        and not executable.stat().st_mode & 0o022 and agy_args_match(args, digest),
+                        "AGY conversation process mismatch")
             found.append(
                 (p.name, (p / "stat").read_text().rsplit(")", 1)[1].split()[19])
             )
-            continue
-        for child in (p / "task").glob("*/children"):
-            pending.extend(child.read_text().split())
+            if not digest:
+                continue
+        elif quiet and digest:
+            require(proc in ("sh", "zsh", "bash", "dash"), "AGY background process")
+        children = [pid for child in (p / "task").glob("*/children") for pid in child.read_text().split()]
+        if quiet and digest:
+            require(len(children) == (0 if proc == expected else 1), "AGY background process")
+        pending.extend(children)
         require(len(pending) < 64, "unexpected process tree")
     require(len(found) == 1, "ambiguous process")
     return found[0]
@@ -189,7 +220,28 @@ def codex_quiet(n, process, paneid, inp):
     return quiet_sample(path, key, int(time.time()))
 
 
-def pane(n):
+def agy_args_match(args, digest):
+    refs = []
+    for i, arg in enumerate(args):
+        key, eq, value = arg.partition(b"=")
+        if key in (b"--conversation", b"--resume", b"-r"):
+            if not eq and i + 1 >= len(args):
+                return False
+            refs.append(value if eq else args[i + 1])
+        if key in (b"--continue", b"-c"):
+            return False
+    return len(refs) == 1 and sha(refs[0]) == digest
+
+
+def agy_live(n):
+    try:
+        pane(n)
+        return True
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def pane(n, quiet=False):
     panes = run(
         "tmux",
         "list-panes",
@@ -202,10 +254,10 @@ def pane(n):
     require(len(panes) == 1, "ambiguous pane")
     out, inp, mode, dead, pid, paneid = panes[0].split()
     require(
-        mode == dead == "0" and Path("/proc", pid).stat().st_uid == os.getuid(),
+        mode == dead == "0" and (PROC / pid).stat().st_uid == os.getuid(),
         "pane unavailable",
     )
-    process = process_tree(pid, n)
+    process = process_tree(pid, n, quiet)
     if n["runtime"] == "codex" and TRACK_QUIET and int(out) > time.time() - TIMEOUT:
         try:
             out = codex_quiet(n, process, paneid, inp)
@@ -222,6 +274,22 @@ def ready_prompt(n):
     name = n["canonicalSessionName"]
     s = rig("seat", "status", name)
     a = s["activityState"]
+    if agy(n):
+        if run("tmux", "list-clients", "-t", "=" + name, "-F", "#{client_session}").strip():
+            return False
+        guard = s.get("typingGuard") or {}
+        if ((s.get("nativeInput") or {}).get("unresolved") != []
+                or guard.get("pending") is not False or guard.get("heldCount") != 0
+                or a.get("backgroundWork")):
+            return False
+        pane(n, quiet=True)
+        screen = run("tmux", "capture-pane", "-pt", "=" + name + ":")
+        lines = screen.rstrip().splitlines()
+        if not (len(lines) >= 4
+                and lines[-3] == "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)"
+                and lines[-1].startswith("? for shortcuts")
+                and "esc to interrupt" not in screen.lower()):
+            return False
     return (
         s["origin"] == "launched"
         and a["activity"] == "idle-at-prompt"
@@ -270,12 +338,15 @@ def plan(n):
     p = rig("launch", n["rigId"], n["logicalId"], "--plan")
     require(
         p["ok"]
+        and p["planOnly"]
         and p["nonTargetEffects"]["mode"] == "unchanged"
+        and p["nonTargetEffects"]["affected"] == []
         and [(t["logicalId"], t["nodeId"]) for t in p["targetNodes"]]
         == [(n["logicalId"], n["uid"])]
         and p["snapshotSelection"].get("snapshotId"),
         "no safe narrow restore",
     )
+    return p["snapshotSelection"]["snapshotId"]
 
 
 def wake(n, apply, required=None):
@@ -289,21 +360,18 @@ def wake(n, apply, required=None):
     g = generation(n)
     if not n["leader"] and (not n["intentionallyStopped"] or not managed(n, g)):
         return "manual stop"
-    plan(n)
+    snapshot = plan(n)
     if not apply:
         return "would resume"
-    current = fleet()[name]
-    current.update(uid=n["uid"])
+    current = topology(fleet())[n["rigName"]][name]
     require(
-        current["rigId"] == n["rigId"]
+        current["rigId"] == n["rigId"] and current["uid"] == n["uid"]
         and current["sessionStatus"] == "exited"
         and generation(current) == g
         and not current["needsAttention"],
         "state changed",
     )
-    if required and not any(
-        q["destinationSession"] == name and not roster_notice(q) for q in rows()
-    ):
+    if required and not demands(n, rows()):
         return "canceled"
     start = time.monotonic()
     # A failed start is not attempted again on every timer tick.
@@ -312,13 +380,13 @@ def wake(n, apply, required=None):
         return "reconcile previous attempt"
     if required is not None:
         hold.write_text(g[0])
-    run(RIG, "launch", n["rigId"], n["logicalId"], timeout=105)
+    run(RIG, "launch", n["rigId"], n["logicalId"], "--snapshot-id", snapshot, timeout=105)
     for delay in (0, 1, 2, 4, 8, 12, 15):
         if delay:
             time.sleep(delay)
-        cur = fleet()[name]
+        cur = topology(fleet())[n["rigName"]][name]
+        require(cur["uid"] == n["uid"], "seat changed")
         if verified(cur):
-            cur.update(uid=n["uid"])
             require(
                 cur["rigId"] == n["rigId"] and generation(cur)[2] == g[2],
                 "conversation changed",
@@ -382,23 +450,31 @@ def stop(n, group, proof):
 
 def dashboard(action, name, rigid, uid, digest, ticket=None):
     """The dashboard holds STATE/lock throughout its confirmation recheck and stop."""
-    require(action in ("prepare", "register"), "unknown action")
+    require(action in ("prepare", "register", "saved", "live"), "unknown action")
     group = next((g for g in topology(fleet()).values() if name in g), {})
     n = group.get(name)
     require(
         n
-        and n["runtime"] == "codex"
-        and not n["leader"]
+        and (agy(n) or n["runtime"] == "codex")
         and not n.get("cliOnly")
         and n["rigId"] == rigid
         and n["uid"] == uid
-        and no_work(n)
-        and not n["needsAttention"]
-        and any(s["leader"] and verified(s) for s in group.values()),
+        and not n["needsAttention"],
         "unmanaged or busy",
     )
     g = generation(n)
     require(g[2] == digest, "changed conversation")
+    if action == "saved":
+        require(agy(n) and n["sessionStatus"] in ("exited", "lost"), "seat is not stopped")
+        return "saved"
+    if action == "live":
+        require(agy(n) and verified(n), "live conversation unconfirmed")
+        return "live"
+    require(not n["leader"] and (no_work(n) or (agy(n) and action == "register"))
+            and any(s["leader"] and verified(s) for s in group.values()),
+            "unmanaged or busy")
+    if action == "prepare" and agy(n):
+        require(not any(related({name}, q) and not roster_notice(q) for q in rows()), "linked queue work")
     expected = sha(
         ("dashboard " + rigid + " " + uid + " " + g[0] + " " + digest).encode()
     )

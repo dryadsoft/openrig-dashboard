@@ -3,8 +3,8 @@ from pathlib import Path
 import zipfile,sys,hashlib
 out=Path(sys.argv[1])
 out.mkdir(exist_ok=True,parents=True)
-files=['service_entry.py', 'service_setup.py', 'linux_host.py', 'linux_idle.py', 'mac_idle.py', 'mac_recovery.py', 'test_service_entry.py', 'test_linux_idle.py', 'test_mac_idle.py', 'test_mac_recovery.py','dashboard.py','management.py','recovery.py','versions.py','fleet_codex.py','test_management.py','test_recovery.py','test_versions.py','projects.py','project_picker.py','project_browser.py','project_grid.py','test_projects.py','test_project_picker.py','test_project_browser.py','test_project_grid.py','localrig.py','start.sh','install.py','install.sh','herdr-plugin.toml','test_dashboard.py','README.md','README.en.md','AI.md','AI.en.md']
-dest=out/'OpenRig-Dashboard-2.8.1.zip'
+files=['service_entry.py', 'service_setup.py', 'linux_host.py', 'linux_idle.py', 'mac_idle.py', 'mac_recovery.py', 'test_service_entry.py', 'test_linux_idle.py', 'test_mac_idle.py', 'test_mac_recovery.py','dashboard.py','management.py','recovery.py','versions.py','fleet_codex.py','runtime_base.py','runtime_registry.py','runtime_codex.py','runtime_agy.py','test_runtimes.py','test_management.py','test_recovery.py','test_versions.py','projects.py','project_picker.py','project_browser.py','project_grid.py','test_projects.py','test_project_picker.py','test_project_browser.py','test_project_grid.py','localrig.py','start.sh','install.py','install.sh','herdr-plugin.toml','test_dashboard.py','README.md','README.en.md','AI.md','AI.en.md']
+dest=out/'OpenRig-Dashboard-2.9.0.zip'
 with zipfile.ZipFile(dest,'w',zipfile.ZIP_DEFLATED) as z:
     for name in files:
         z.write(name,'OpenRig-Dashboard/'+name)

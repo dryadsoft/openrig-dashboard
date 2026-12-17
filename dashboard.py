@@ -9,6 +9,8 @@ from pathlib import Path
 
 import projects
 import recovery
+import runtime_agy
+import runtime_registry as runtimes
 import localrig as policy
 from localrig import RIG, Notice
 
@@ -95,6 +97,7 @@ def verified(k,on_wait=None):
     current=policy.fleet(on_wait=on_wait)
     r=current.get(k)
     if (not r or r['rigId']!=roster[k]['rigId'] or not r['canonicalSessionName']
+        or r.get('runtime')!=roster[k].get('runtime')
         or r['canonicalSessionName']!=address(k) or '/' in address(k)
         or any(x.startswith('-') for x in (*k,address(k)))
         or policy.discover(current,policy.load_roles())[1]!=leaders):
@@ -117,6 +120,49 @@ def can_stop(k):
     if panes!='0 0': raise Notice('연결된 터미널을 분리한 뒤 시도하세요')
     return r
 
+def agy_change(k, observed, wake):
+    # The caller holds the same idle lock used by Linux dashboard registration.
+    manager = recovery.demand_root()
+    managed = (manager/'manager.py').is_file()
+    bridge = None if managed else recovery.idle_bridge()
+    with ExitStack() as stack:
+        if managed:
+            lock = stack.enter_context((manager/'manager.lock').open('r+'))
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise Notice('자동 호출 관리자 실행 중 · 다시 시도하세요')
+        def lookup():
+            row = recovery.roster(None).get(k)
+            if not row or any(row.get(f) != observed.get(f) for f in
+                              ('rigId', 'canonicalSessionName', 'runtime')):
+                raise Notice('AGY 좌석 변경 · 목록을 갱신하세요')
+            return row
+        row = lookup()
+        if wake:
+            return runtime_agy.wake(row, lookup, bridge)
+        worker(k)
+        if not policy.plan(*k) or not sleep_candidate(verified(k)):
+            raise Notice('AGY 유휴 상태 또는 복원 계획 미확인')
+        if managed:
+            return recovery.sleep_worker(row, ())
+        if bridge:
+            return recovery.bridge_worker(row, (), bridge)
+        raise Notice('AGY 자동 호출 연동 미확인 · 종료 보류')
+
+
+def sleep_candidate(row):
+    if runtimes.family(row) != 'agy':
+        return policy.free(row)
+    # AGY may lack the native identityVerdict. session_plan additionally checks
+    # the host-specific live process, conversation, queue and terminal input.
+    return (row.get('lifecycleState') == 'running' and running(row)
+            and row.get('startupStatus') == 'ready' and row.get('needsAttention') is False
+            and row.get('resumeTokenPresent') is True and row.get('hasAssignedWork') is False
+            and row.get('assignedWorkCount') == row.get('pendingWorkCount') == 0
+            and (row.get('identityVerdict') or {}).get('verdict') != 'mismatch')
+
+
 def change(k,wake):
     policy.ROOT.mkdir(mode=0o700,parents=True,exist_ok=True)
     with (policy.ROOT/'lock').open('w') as lock:
@@ -125,6 +171,10 @@ def change(k,wake):
         r=verified(k)
         marker=policy.ROOT/address(k)
         if wake and running(r): raise Notice('이미 실행 중입니다')
+        if not runtimes.adapter(r).supports('wake' if wake else 'sleep'):
+            raise Notice('직접 호출·종료를 지원하지 않는 런타임입니다')
+        if runtimes.family(r) == 'agy':
+            return agy_change(k, r, wake)
         if not wake: worker(k)
         if not policy.plan(*k): raise Notice('개별 복원 계획을 확인할 수 없습니다')
         if wake:
@@ -173,8 +223,11 @@ def batch_candidates(*, managed=False):
             row = rows[k]
             if (not name or name.startswith('-') or '/' in name or row['rigId'] != r['rigId']
                     or row['canonicalSessionName'] != name or row['nodeKind'] != 'agent'
-                    or row['runtime'] != 'codex' or not policy.free(r)):
-                raise Notice('유휴 Codex 팀원만 가능')
+                    or row.get('runtime') != r.get('runtime')
+                    or not runtimes.adapter(row).supports('batch') or not sleep_candidate(r)):
+                raise Notice('유휴 상태 또는 지원 런타임 미확인')
+            if runtimes.family(row) == 'agy' and not managed and not recovery.idle_bridge():
+                raise Notice('AGY 자동 호출 연동 없음')
             if managed:
                 recovery.demand_record(row)
             tile = recovery.idle_tile(name)
@@ -199,7 +252,7 @@ def batch_stop(win):
     if managed and not manager.is_file():
         raise Notice('자동 호출 관리자 잠금 파일 미확인')
     ready, skipped = batch_candidates(managed=managed)
-    lines = [row['canonicalSessionName'] + (' · Herdr 연결 종료' if tile else '')
+    lines = [row['canonicalSessionName'] + ' · ' + runtimes.label(row) + (' · Herdr 연결 종료' if tile else '')
              for _, row, tile in ready]
     if skipped:
         lines += ['', '보호 대상', *skipped]
@@ -237,7 +290,8 @@ def batch_stop(win):
                 current, _, roles = batch_fleet(k)
                 if (k in roles or not any(t == k[0] for t,_ in roles)
                         or current[k]['rigId'] != row['rigId'] or current[k]['canonicalSessionName'] != name
-                        or not policy.free(current[k]) or not policy.plan(*k)):
+                        or current[k].get('runtime') != row.get('runtime')
+                        or not sleep_candidate(current[k]) or not policy.plan(*k)):
                     raise Notice('역할 또는 상태 변경')
                 if managed:
                     results.append(recovery.sleep_worker(row,tile))
@@ -620,9 +674,10 @@ def draw(win,data,idx,queue_mode,pos,msg,project=None):
         put(win,3,2,'팀 / 좌석',3)
         put(win,3,25,'상태',3)
         put(win,3,36,'작업',3)
-        put(win,3,43,'MiB',3)
-        put(win,3,51,'CPU',3)
-        put(win,3,61,'런타임',3)
+        put(win,3,41,'런타임' if w < 68 else '  MiB',3)
+        if w >= 68:
+            put(win,3,51,'CPU',3)
+            put(win,3,61,'런타임',3)
         size=h-8
         start=max(0,min(idx-size//2,len(keys)-size))
         for i,k in enumerate(keys[start:start+size],start):
@@ -642,9 +697,10 @@ def draw(win,data,idx,queue_mode,pos,msg,project=None):
             cell(2,clip(role,22),1 if lead else 0)
             cell(25,label,color)
             cell(36,str(count) if count else '·',4 if count else 3)
-            cell(41,f'{ram:5}' if ram is not None else '    ·',3)
-            cell(49,f'{cpu:5.1f}%' if cpu is not None else '    ·',3)
-            cell(61,r['runtime'],3)
+            if w >= 68:
+                cell(41,f'{ram:5}' if ram is not None else '    ·',3)
+                cell(49,f'{cpu:5.1f}%' if cpu is not None else '    ·',3)
+            cell(61 if w >= 68 else 41,runtimes.label(r),3)
         if keys:
             put(win,h-4,1,address(keys[idx]),3)
             if not msg:

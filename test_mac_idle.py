@@ -336,3 +336,133 @@ class CoordinatorCommand(unittest.TestCase):
         m.tick.assert_not_called()
         m.recover.assert_not_called()
         self.assertFalse(self.root.exists())
+
+
+class AgyContinuity(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.home = Path(directory.name).resolve()
+        home = patch.object(Path, 'home', return_value=self.home)
+        home.start()
+        self.addCleanup(home.stop)
+        self.db = self.home/'.gemini/antigravity-cli/conversations'/'saved-abc.db'
+        self.db.parent.mkdir(parents=True)
+        from contextlib import closing
+        with closing(m.sqlite3.connect(self.db)) as db:
+            db.execute('CREATE TABLE trajectory_meta (cascade_id TEXT)')
+            db.execute("INSERT INTO trajectory_meta VALUES ('saved-abc')")
+            db.commit()
+        self.row = dict(rigName='studio', rigId='rid', nodeId='nid', logicalId='design.review',
+                        runtime='agy-plain', canonicalSessionName='design-review@studio', nodeKind='agent',
+                        restorePolicy='resume_if_possible', resumeType='community:agy-plain', resumeToken='saved-abc',
+                        cwd=str(self.home), sessionStatus='running', startupStatus='ready', lifecycleState='running',
+                        hasAssignedWork=False, needsAttention=False, intentionallyStopped=False, heldReason=None,
+                        assignedWorkCount=0, pendingWorkCount=0, inProgressWorkCount=0, blockedWorkCount=0,
+                        activityState={'activity':'working', 'decidedBy':'window-sampling','needsInput':{'count':0}})
+        self.command = str(self.home/'.local/bin/agy') + ' --conversation saved-abc'
+        self.panes = '0 0 0'
+        self.prompt = '---\n> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)\n---\n? for shortcuts'
+        self.tree = [('1', 'zsh', 128), ('2', 'agy', 256)]
+        self.status = dict(origin='launched', nativeInput={'unresolved':[]},
+                           typingGuard={'heldCount':0,'pending':False})
+        self.messages = {'total':0}
+        self.jobs = []
+        def output(*args):
+            if args[:2] == ('tmux', 'list-panes'):
+                return self.panes
+            if args[:2] == ('tmux', 'capture-pane'):
+                return self.prompt
+            if args[0] == 'ps':
+                return self.command
+            self.fail(args)
+        def rig(*args):
+            if args[:2] == ('seat', 'status'):
+                return self.status
+            if args[:2] == ('seat', 'held-messages'):
+                return self.messages
+            self.fail(args)
+        for fake in (patch.multiple(m, run=output, rig=rig, tree=Mock(return_value=self.tree)),
+                     patch('localrig.rig', side_effect=lambda *args, **kw: self.jobs),
+                     patch('localrig.load_roles', return_value={})):
+            fake.start()
+            self.addCleanup(fake.stop)
+
+    def test_arbitrary_worker_and_synthetic_notice(self):
+        name = self.row['canonicalSessionName']
+        self.jobs.append(dict(sourceSession='daemon@kernel',destinationSession=name,state='pending',tags=['roster-ready']))
+        stamp = m.manual_agy_guard(self.row)
+        self.assertEqual(stamp[0], m.identity(self.row))
+        self.assertEqual(m.route(dict(destinationSession=name,sourceSession='orch-lead@studio',tags=['on-demand'])),
+                         ('studio','orch-lead@studio',name))
+        self.jobs.append(dict(sourceSession=name, destinationSession='other@studio', state='pending', tags=[]))
+        with self.assertRaisesRegex(ValueError,'pending follow-up'):
+            m.manual_agy_guard(self.row)
+
+    def test_attached_input_work_child_and_roles_protected(self):
+        for args in (dict(pendingWorkCount=1), dict(inProgressWorkCount=1), dict(blockedWorkCount=1),
+                     dict(arbitratedNeedsInput=True), dict(role='lead'),dict(nodeKind='infrastructure')):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                m.manual_agy_guard(dict(self.row, **args))
+        with patch('localrig.load_roles', return_value={'studio':['design.review']}), self.assertRaises(ValueError):
+            m.manual_agy_guard(self.row)
+        for attr, value in [('panes','1 0 0'), ('panes','0 1 0'), ('prompt',self.prompt.replace('> Auto','> draft')),
+                            ('messages',{'total':1}), ('status',dict(self.status, nativeInput={'unresolved':['input']})),
+                            ('status',dict(self.status,typingGuard={'pending':True,'heldCount':0}))]:
+            with self.subTest(attr=attr), patch.object(self,attr,value), self.assertRaises(ValueError):
+                m.manual_agy_guard(self.row)
+        self.tree.append(('3', 'worker', 128))
+        with self.assertRaisesRegex(ValueError,'background process'):
+            m.manual_agy_guard(self.row)
+
+    def test_same_saved_and_live_conversation_required(self):
+        m.verify_agy_wake(dict(self.row,sessionStatus='exited'), self.row)
+        for command in [self.command.replace('saved-abc','other'),self.command+' --conversation other',
+                        self.command.replace('/.local/bin/','/tmp/'),self.command+' --conversation=other']:
+            with patch.object(self,'command',command), self.assertRaises(ValueError):
+                m.verify_agy_wake(self.row,self.row)
+        with self.assertRaises(ValueError):
+            m.verify_agy_wake(self.row,dict(self.row,nodeId='other'))
+        self.assertFalse(m.agy_verified(self.row,'other@studio'))
+        with self.assertRaises(ValueError):
+            m.conversation(dict(self.row,resumeToken='../saved-abc'))
+        self.db.write_text('unrelated file')
+        with self.assertRaisesRegex(ValueError,'missing AGY conversation'):
+            m.identity(self.row)
+        self.db.unlink()
+        self.db.symlink_to(self.home/'other.db')
+        with self.assertRaisesRegex(ValueError,'unexpected AGY conversation path'):
+            m.identity(self.row)
+
+    def test_custom_lead_route_requires_roster_role(self):
+        seat = self.row['canonicalSessionName']
+        name = 'producer@studio'
+        lead = dict(self.row, canonicalSessionName=name, logicalId='producer', role='lead')
+        item = dict(destinationSession=seat, sourceSession=name, tags=['on-demand'])
+        rows = {seat:self.row, name:lead}
+        with patch.object(m,'nodes',return_value=rows):
+            self.assertEqual(m.route(item), ('studio',name,seat))
+            lead['role'] = 'worker'
+            with self.assertRaisesRegex(ValueError,'unverified Lead'):
+                m.route(item)
+
+    def test_automatic_wake_refuses_existing_pane_and_checks_live_token(self):
+        seat = self.row['canonicalSessionName']
+        name = 'orch-lead@studio'
+        lead = dict(self.row, canonicalSessionName=name, logicalId='orch.lead', role='lead')
+        before = dict(self.row, sessionStatus='exited', intentionallyStopped=True)
+        state = dict(phase='stopped', id=m.identity(before), snapshot='snapshot')
+        item = dict(sourceSession=name, destinationSession=seat, tags=['on-demand'],
+                    qitemId='job-1',state='in-progress')
+        path = self.home/'state.json'
+        rows = {seat:before, name:lead}
+        with patch.object(m,'nodes',return_value=rows), patch.object(m,'run',return_value=seat), patch.object(m,'plan') as plan:
+            with self.assertRaisesRegex(ValueError,'live terminal'):
+                m.wake('studio',seat,before,state,item,path)
+            plan.assert_not_called()
+        with patch.object(m,'nodes',side_effect=[rows,{seat:self.row}]), \
+             patch.object(m,'run',side_effect=['',self.command,self.command]), \
+             patch.object(m,'rig',side_effect=[item,{'ok':True}]), \
+             patch.object(m,'plan',return_value=['launch']):
+            m.wake('studio',seat,before,state,item,path)
+        self.assertEqual(json.loads(path.read_text())['phase'],'awake')

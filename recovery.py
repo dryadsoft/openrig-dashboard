@@ -8,6 +8,9 @@ import subprocess
 import time
 
 import localrig
+import runtime_agy
+import runtime_registry as runtimes
+from runtime_codex import live_codex_identity
 
 
 def unit_state(unit, cancel):
@@ -173,48 +176,6 @@ def unattended_console(row, pid, cancel):
         return False
     screen = localrig.run('tmux','capture-pane','-pt',target+':',on_wait=cancel)
     return screen.rstrip().endswith('\n[kernel] topology')
-
-
-def live_codex_identity(row, cancel):
-    """Verify the pane, process ancestry and native conversation, even on a fresh verdict."""
-    evidence = (row.get('identityVerdict') or {}).get('evidence') or {}
-    token = row.get('resumeToken')
-    pane = evidence.get('registeredPane')
-    root = evidence.get('observedPanePid')
-    pid = evidence.get('observedPid')
-    if (row.get('runtime') != 'codex' or row.get('resumeType') != 'codex_id'
-            or not token or not pane or not root or not pid):
-        return False
-    try:
-        target = '=' + row['canonicalSessionName']
-        panes = localrig.run('tmux','list-panes','-s','-t',target,'-F',
-                             '#{pane_id} #{pane_pid}',on_wait=cancel)
-        if panes.splitlines() != [f'{pane} {root}']:
-            return False
-        argv = localrig.run('ps','-ww','-p',str(pid),'-o','command=',on_wait=cancel).split()
-        if not argv or os.path.basename(argv[0]) != 'codex':
-            return False
-        if 'resume' in argv:
-            if argv[argv.index('resume')+1:][:1] != [token]:
-                return False
-        else:
-            # A fresh start can have a verified native log binding without a resume argument.
-            plan = localrig.rig('seat','restart',row['canonicalSessionName'],
-                                '--keep-conversation','--plan',on_wait=cancel)
-            if (plan.get('ok') is not True or plan.get('planOnly') is not True
-                    or plan.get('pane') != pane or plan.get('conversationId') != token
-                    or (plan.get('oldProcess') or {}).get('pid') != pid):
-                return False
-        parents = dict(line.split() for line in localrig.run(
-            'ps','-axo','pid=,ppid=',on_wait=cancel).splitlines() if line.strip())
-        current = str(pid)
-        for _ in range(16):
-            if current == str(root):
-                return True
-            current = parents[current]
-    except (OSError, subprocess.SubprocessError, KeyError, ValueError):
-        return False
-    return False
 
 
 def pending_only(items):
@@ -455,7 +416,8 @@ def session_plan(selected, *, tile=None):
     name = selected['canonicalSessionName']
     row = roster(None).get((selected['rigName'], selected['logicalId']))
     batch = tile is not None
-    if (not row or row.get('runtime') != 'codex'
+    if (not row or not runtimes.adapter(row).supports('sleep')
+            or row.get('runtime') != selected.get('runtime')
             or session_identity(row, batch=batch) != session_identity(selected, batch=batch)
             or not name or name.startswith('-') or os.getenv('OPENRIG_SESSION_NAME') == name):
         raise localrig.Notice('세션 변경 또는 현재 세션 · 목록을 갱신하세요')
@@ -471,6 +433,15 @@ def session_plan(selected, *, tile=None):
             or guard.get('pending') is not False or guard.get('heldCount') != 0
             or localrig.rig('seat','held-messages',name).get('total') != 0):
         raise localrig.Notice('관리 세션 신원, 입력 또는 보류 메시지를 확인하세요')
+    if runtimes.family(row) == 'agy':
+        if tile or row.get('sessionStatus') != 'running' or row.get('startupStatus') != 'ready':
+            raise localrig.Notice('AGY 실행 상태 또는 연결된 터미널 확인 필요')
+        if row.get('needsAttention') or row.get('terminalActive') or row.get('intentionallyStopped'):
+            raise localrig.Notice('AGY 입력 또는 실행 상태 확인 필요')
+        if not runtime_agy.same_conversation(selected, row):
+            raise localrig.Notice('AGY 대화 변경')
+        runtime_agy.proof(row, 'prepare', idle_bridge())
+        return 'stop'
     # The native clean operation also probes all historical bindings before writing.
     try:
         sessions = localrig.run('tmux','list-sessions','-F','#{session_name}').splitlines()
@@ -612,8 +583,7 @@ def display_states(rows, jobs=(), on_wait=None):
 
 def demand_identity(row):
     import hashlib
-    if (row.get('runtime') != 'codex' or row.get('restorePolicy') != 'resume_if_possible'
-            or row.get('resumeType') != 'codex_id' or not row.get('resumeToken')):
+    if not runtimes.adapter(row).restorable(row):
         raise localrig.Notice('대화 복원 정보 미확인')
     return [row['rigId'], row['nodeId'], row['logicalId'], row['cwd'],
             hashlib.sha256(row['resumeToken'].encode()).hexdigest()]
@@ -623,9 +593,8 @@ def demand_record(row):
     import re
     name = row['canonicalSessionName']
     team = row['rigName']
-    if (not re.fullmatch(r'dev-[a-z0-9_-]+@[a-z][a-z0-9_-]*',name)
-            or name.split('@')[1] != team or team in ('kernel','coordination')
-            or 'lead' in name.split('@')[0]):
+    from mac_idle import is_worker_name
+    if not is_worker_name(name) or name.split('@')[1] != team:
         raise localrig.Notice('자동 호출 대상이 아닌 좌석')
     path = demand_root()/(name+'.json')
     if not path.is_file() or path.is_symlink():
@@ -666,6 +635,9 @@ def sleep_worker(row, tile):
     team, name = row['rigName'], row['canonicalSessionName']
     if session_plan(row, tile=tile) != 'stop':
         raise localrig.Notice('휴면 전 상태 변경')
+    agy = runtimes.family(row) == 'agy'
+    if agy:
+        stamp = runtime_agy.proof(row, 'prepare')
     created = localrig.run(localrig.RIG,'snapshot',team)
     match = re.search(r'^Snapshot created: ([A-Z0-9]{26})$',created,re.M)
     if not match:
@@ -681,6 +653,8 @@ def sleep_worker(row, tile):
     with tempfile.NamedTemporaryFile('w', dir=path.parent, delete=False) as tmp:
         json.dump(record,tmp,indent=2)
     try:
+        if agy and runtime_agy.proof(row, 'prepare') != stamp:
+            raise localrig.Notice('AGY 활동 변경 · 종료 보류')
         end_session(row,'stop',tile=tile)
         current = roster(None).get((team,row['logicalId']))
         if (not current or current['sessionStatus'] != 'exited' or not current['intentionallyStopped']
