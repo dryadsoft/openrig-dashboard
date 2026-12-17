@@ -242,6 +242,24 @@ class CodexIdleGuard(unittest.TestCase):
         prior['lastActivityAt']='earlier'
         self.assertEqual(self.observe(prior),self.observe(self.node(True),self.node()))
 
+    def test_agy_rechecks_codex_lead_redraw_only(self):
+        worker=dict(self.node(),runtime='agy-plain',canonicalSessionName='dev-agy@demo')
+        seat='dev-agy@demo'
+        samples=[{seat:worker,self.lead:self.node(True)},{seat:worker,self.lead:self.node()}]
+        with patch.multiple(m,nodes=Mock(side_effect=samples),agy_verified=Mock(return_value=True),
+                            check_worker_role=Mock(),manual_agy_guard=Mock(return_value='verified'),
+                            codex_prompt=Mock()), patch.object(m.time,'sleep'):
+            self.assertEqual(m.guard('demo',self.lead,seat),(worker,'verified'))
+            m.codex_prompt.assert_called_once_with(self.lead)
+            m.nodes.side_effect=[samples[0],samples[0]]
+            with self.assertRaisesRegex(ValueError,'busy'):
+                m.guard('demo',self.lead,seat)
+            m.agy_verified.return_value=False
+            m.nodes.side_effect=[samples[1]]
+            with self.assertRaisesRegex(ValueError,'busy'):
+                m.guard('demo',self.lead,seat)
+            m.manual_agy_guard.assert_called_once()
+
     def test_real_input_turn_and_work(self):
         prior=self.observe(self.node())
         node=self.node()

@@ -263,13 +263,13 @@ def agy_args_match(args, digest):
 
 def agy_live(n):
     try:
-        pane(n)
+        pane(n, track=False)
         return True
     except (OSError, RuntimeError, ValueError):
         return False
 
 
-def pane(n, quiet=False):
+def pane(n, quiet=False, track=True):
     panes = run(
         "tmux",
         "list-panes",
@@ -286,15 +286,16 @@ def pane(n, quiet=False):
         "pane unavailable",
     )
     process = process_tree(pid, n, quiet)
-    if agy(n) and TRACK_QUIET and not quiet and no_work(n):
+    if agy(n) and TRACK_QUIET and track and not quiet and no_work(n):
         # AGY redraws can keep window_activity fresh while the prompt is idle.
         # Only count identical empty screens and uninterrupted samples.
         path = clean_file(STATE / ("quiet-agy-" + slug(n["uid"]) + ".json"), True)
         screen = run("tmux", "capture-pane", "-pt", "=" + n["canonicalSessionName"] + ":")
-        if empty_prompt(screen):
+        try:
+            require(empty_prompt(screen) and ready_prompt(n), "AGY not quiet")
             key = sha(json.dumps([process, paneid, inp, screen, generation(n)[2]]).encode())
             out = quiet_sample(path, key, int(time.time()))
-        else:
+        except (ValueError, OSError, RuntimeError):
             path.unlink(missing_ok=True)
             out = int(time.time())
     if n["runtime"] == "codex" and TRACK_QUIET and int(out) > time.time() - TIMEOUT:
@@ -356,13 +357,13 @@ def clear(group, items, now):
 
 
 def idle_proof(group, items, now):
-    if not clear(group, items, now):
-        return None
     live = [n for n in group.values() if n["sessionStatus"] == "running"]
     if not any(n["leader"] for n in live) or not all(map(free, live)):
         return None
     evidence = {n["canonicalSessionName"]: pane(n) for n in live}
-    if not all(0 < t <= now - TIMEOUT for t, p, i in evidence.values()):
+    # Collect quiet evidence while recent closed work ages out. Both clocks
+    # cover the same 15 minutes. Current work still blocks the stop.
+    if not clear(group, items, now) or not all(0 < t <= now - TIMEOUT for t, p, i in evidence.values()):
         return None
     if not all(map(ready_prompt, live)):
         return None

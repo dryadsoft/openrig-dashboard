@@ -356,7 +356,9 @@ def guard(team,lead,seat):
     busy=[node for node in observed if not idle(node)]
     if busy:
         check(not any(r['hasAssignedWork'] for r in rows.values()),'team work')
-        check(not agy(x) and all(window_pulse(node) for node in busy),'seat or lead busy')
+        # A Codex Lead can redraw while its AGY worker is idle. Only
+        # Codex panes qualify for this retry. Always recheck both seats.
+        check(all(window_pulse(node) for node in busy),'seat or lead busy')
         for name in (seat,lead):
             if not idle(rows[name]):
                 codex_prompt(name)

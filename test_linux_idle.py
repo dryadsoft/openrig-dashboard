@@ -262,3 +262,36 @@ class LinuxAgyBridgeTests(unittest.TestCase):
         self.screen = self.screen.replace('>','> draft')
         with self.assertRaisesRegex(ValueError,'not idle'):
             self.bridge('prepare')
+
+    def test_history_and_quiet_windows_age_together(self):
+        self.group["lead@demo"]["canonicalSessionName"] = "lead@demo"
+        item = dict(state="done", sourceSession=self.name, tsUpdated="1970-01-01T00:33:20+00:00")
+        original_pane = idle.pane
+
+        def pane(n, *args, **kwargs):
+            if n["leader"]:
+                return (100, ("10","1"), "%0")
+            return original_pane(n, *args, **kwargs)
+
+        with patch.object(idle, "pane", pane), patch.object(idle, "TRACK_QUIET", True):
+            for elapsed in range(0, 901, 60):
+                now = 2000 + elapsed
+                with patch.object(idle.time, "time", return_value=now):
+                    proof = idle.idle_proof(self.group, [item], now)
+                    self.assertEqual(bool(proof), elapsed == 900)
+            pending = dict(state="pending", sourceSession=self.name, destinationSession="min@external")
+            self.assertFalse(idle.clear(self.group, [pending], now))
+
+    def test_input_interrupts_sampling_and_live_check_is_read_only(self):
+        path = self.home / "quiet-agy-n1.json"
+        with patch.object(idle, "TRACK_QUIET", True), patch.object(idle.time, "time", return_value=2000):
+            self.assertTrue(idle.verified(self.node))
+            self.assertFalse(path.exists())
+            idle.pane(self.node)
+            self.assertEqual(json.loads(path.read_text())["start"], 2000)
+            self.clients = self.name
+            idle.pane(self.node)
+            self.assertFalse(path.exists())
+            self.clients = ""
+            with patch.object(idle.time, "time", return_value=2060):
+                self.assertEqual(idle.pane(self.node)[0], 2060)
