@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 """Herdr popup for local OpenRig teams."""
 import curses as c
+import http.client
 import fcntl, json, os, pty, getpass, select, signal, subprocess, sys
 import termios, time, tty, unicodedata, uuid
 from collections import deque
@@ -901,6 +902,28 @@ def session_panel(win):
         win.timeout(250)
 
 
+def agy_action(win, action, title, progress, confirm):
+    import agy_versions
+    progress('AGY 설치 버전 및 공식 배포 버전 조회 중…')
+    if action == 'agy_status':
+        return agy_versions.status_lines()
+    operation = {'agy_update':'update', 'agy_rollback':'rollback'}[action]
+    try:
+        plan = agy_versions.prepare(operation)
+    except agy_versions.NoPrevious:
+        if operation != 'rollback':
+            raise
+        version = read_line(win, '백업 없음 · 복원할 AGY 버전 입력 (x.y.z)')
+        if not version:
+            return []
+        progress('AGY 이전 배포 버전 확인 중…')
+        plan = agy_versions.prepare(operation, version=version)
+    if not confirm(title, plan.lines):
+        return []
+    progress('AGY 다운로드 및 설치 파일 검증 중…')
+    return agy_versions.apply(plan)
+
+
 def management_panel(win,dedicated=False):
     import management as mg
     import fleet_codex as fleet
@@ -955,14 +978,19 @@ def management_panel(win,dedicated=False):
             win.erase()
             put(win,0,1,'OPENRIG   /   '+('macOS' if sys.platform=='darwin' else 'Linux')+'   /   '+mg.SECTIONS.get(section,'복구·업데이트'),1,True)
             if w>=52: put(win,0,w-10,sampled,3)
-            for i,line in enumerate(mg.header(data)+report.summary):
-                warning = (i==2 and not data[3]) or (i==3 and (report.pending or report.unknown))
+            agy_menu = section=='agy_versions'
+            header = (['AGY 좌석  '+str(report.agy)+'개', '설치 경로  ~/.local/bin/agy',
+                       '작업을 마친 뒤 AGY를 휴면 처리하세요.'] if agy_menu else mg.header(data)+report.summary)
+            for i,line in enumerate(header):
+                warning = (i==2 and not data[3] and not agy_menu) or (i==3 and (report.pending or report.unknown))
                 put(win,1+i,1,line,4 if warning else 2 if i==3 else 0,i in (0,3,4))
-            top=7 if h>=len(labels)+12 else 6
+            top=5 if agy_menu else (7 if h>=len(labels)+12 else 6)
             for i,(_,label) in enumerate(labels):
                 put(win,top+i,1,('› ' if i==idx else '  ')+label,5 if i==idx else 1,i==idx)
             start=top+len(labels)+1
-            lines=[part for line in (result or report.lines) for part in wrap(line,w-3)]
+            help_lines = (['설치 파일을 바꾸기 전에 대상 버전을 확인합니다.',
+                           '복원 후 AGY가 자체 업데이트될 수 있습니다.'] if agy_menu else report.lines)
+            lines=[part for line in (result or help_lines) for part in wrap(line,w-3)]
             size=max(1,h-start-1)
             offset=min(offset,max(0,len(lines)-size))
             for i,line in enumerate(lines[offset:offset+size]):
@@ -982,7 +1010,7 @@ def management_panel(win,dedicated=False):
                     result,offset,follow,selected=[],0,'',''
                     continue
                 if section:
-                    section,selected='',section
+                    section,selected=mg.parent_menu(section)
                     continue
                 if dedicated and key=='\x1b':
                     continue
@@ -1010,7 +1038,7 @@ def management_panel(win,dedicated=False):
                 refresh=action=='updates'
                 continue
             if action=='back':
-                section,selected='',section
+                section,selected=mg.parent_menu(section)
                 continue
             try:
                 if action in ('guide','resume'):
@@ -1048,10 +1076,8 @@ def management_panel(win,dedicated=False):
                     if not hook: raise Notice('로컬 어댑터를 확인하세요.')
                     progress('실행 중인 에이전트 연결 중')
                     result=policy.run(str(hook),'show').splitlines()
-                elif action=='agy_versions':
-                    import agy_versions
-                    progress('AGY 설치 버전 및 공식 배포 버전 조회 중…')
-                    result=agy_versions.status_lines()
+                elif action in ('agy_status','agy_update','agy_rollback'):
+                    result=agy_action(win,action,title,progress,confirm)
                 elif action=='agy_repair':
                     result=recovery.agy_repair(progress,confirm)
                 elif action=='rig':
@@ -1069,11 +1095,13 @@ def management_panel(win,dedicated=False):
                     if confirm(title,mg.confirm(action,data)):
                         result=mg.execute(action,data,fleet.output,progress,cancel)
                 refresh=True
-            except (Notice,RuntimeError,ValueError,OSError,KeyError,subprocess.SubprocessError) as exc:
+            except (Notice,RuntimeError,ValueError,OSError,KeyError,subprocess.SubprocessError,http.client.HTTPException) as exc:
                 reason=str(exc) if isinstance(exc,(Notice,RuntimeError,ValueError)) else type(exc).__name__
                 label='데몬 재시작 보류' if action=='restart' and isinstance(exc,Notice) else '처리 결과 확인 필요'
                 result=[label,reason[:240]]
-                if '작업 보류' in reason or '보류된 작업' in reason:
+                if section=='agy_versions':
+                    selected=action
+                elif '작업 보류' in reason or '보류된 작업' in reason:
                     follow='blocked'
                 elif '대화' in reason or '프로세스' in reason:
                     follow='sessions'

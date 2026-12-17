@@ -53,7 +53,7 @@ def header(data):
             '데몬  전용 경로 사용 중' if pinned else '데몬  전용 경로 미적용 · 재시작 필요']
 
 
-SECTIONS = {'updates':'업데이트 관리', 'people':'세션 및 보류 관리', 'more':'고급 설정'}
+SECTIONS = {'agy_versions':'AGY 버전 관리', 'updates':'업데이트 관리', 'people':'세션 및 보류 관리', 'more':'고급 설정'}
 
 
 def update_status(data, report):
@@ -71,11 +71,18 @@ def update_status(data, report):
     return '설치 기준 최신 ✓' if active == installed else '전용 버전이 높음'
 
 
+def parent_menu(section):
+    return ('updates', section) if section == 'agy_versions' else ('', section)
+
+
 def menu(data, report, held, section='', follow=''):
+    if section == 'agy_versions':
+        return [('agy_status','설치·배포 버전 확인'), ('agy_update','AGY 업데이트'),
+                ('agy_rollback','AGY 이전 버전 복원'), ('back','돌아가기')]
     if section == 'updates':
         labels = actions(data, report)
         if report.agy:
-            labels.insert(1, ('agy_versions','AGY 설치·배포 버전 확인'))
+            labels.insert(1, ('agy_versions',SECTIONS['agy_versions']))
         return labels + [('back','돌아가기')]
     if section == 'people':
         return [('sessions','세션 종료·정리'), ('blocked','보류 항목 관리  '+held+'  [B]'),

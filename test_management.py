@@ -113,6 +113,42 @@ class Fleet(unittest.TestCase):
         recover.assert_not_called()
         execute.assert_not_called()
 
+    def test_agy_version_menu(self):
+        data=('1.2.0','1.2.0',None,True)
+        report=mg.Report([],[],agy=1)
+        self.assertEqual([k for k,_ in mg.menu(data,report,'0','agy_versions')],
+                         ['agy_status','agy_update','agy_rollback','back'])
+        self.assertEqual(mg.parent_menu('agy_versions'),('updates','agy_versions'))
+        self.assertEqual(mg.parent_menu('updates'),('','updates'))
+
+    def test_agy_requires_review_before_apply(self):
+        import dashboard as d
+        import agy_versions as agy
+        plan=Mock(lines=['1.0.0 → 1.0.1'])
+        with patch.object(agy,'prepare',return_value=plan) as prepare, patch.object(agy,'apply') as apply:
+            confirm=Mock(return_value=False)
+            self.assertEqual(d.agy_action(None,'agy_update','AGY',Mock(),confirm),[])
+            prepare.assert_called_once_with('update')
+            confirm.assert_called_once_with('AGY',plan.lines)
+            apply.assert_not_called()
+            confirm.return_value=True
+            d.agy_action(None,'agy_update','AGY',Mock(),confirm)
+            apply.assert_called_once_with(plan)
+
+    def test_agy_rollback_only_prompts_for_version_when_missing(self):
+        import dashboard as d
+        import agy_versions as agy
+        plan=Mock(lines=['1.0.1 → 1.0.0'])
+        with patch.object(agy,'prepare',side_effect=[agy.NoPrevious('missing'),plan,ValueError('busy')]) as prepare, \
+             patch.object(d,'read_line',return_value='1.0.0') as read, patch.object(agy,'apply') as apply:
+            d.agy_action(None,'agy_rollback','AGY',Mock(),Mock(return_value=True))
+            prepare.assert_called_with('rollback',version='1.0.0')
+            apply.assert_called_once_with(plan)
+            with self.assertRaisesRegex(ValueError,'busy'):
+                d.agy_action(None,'agy_rollback','AGY',Mock(),Mock())
+            read.assert_called_once()
+            apply.assert_called_once()
+
     def test_cli_upgrade_blocked_with_daemon(self):
         pair=('0.7.30','0.7.32')
         with patch.object(mg,'rig_versions',return_value=pair), \

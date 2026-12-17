@@ -6,7 +6,9 @@ Use this guide when operating the Herdr plugin `local.openrig` on a user's machi
 
 ## AGY maintenance
 
-- `M` shows AGY separately from Codex version coverage. With an AGY seat present, open **업데이트 관리 → AGY 설치·배포 버전 확인** to compare the local CLI with Google's release manifest for this platform. This makes an HTTPS request only on demand. An unavailable manifest is reported as unknown. The installed executable may differ from a running seat. Updates are manual until rollback and session continuity are verified.
+- With an AGY seat present, use **M → 업데이트 관리 → AGY 버전 관리 → 설치·배포 버전 확인** to compare the installed CLI with the official release. An unavailable version appears as unknown. Running seats may use a different version.
+- Finish work and put AGY to sleep before choosing **AGY 업데이트**. Review both versions and press Y to download and verify the official release, back up the old executable and replace this host's `~/.local/bin/agy`. Codex updates run separately.
+- Choose **AGY 이전 버전 복원** to restore a backup. If none exists, enter an earlier official version (`x.y.z`). Esc cancels. Recheck the installed version. AGY may update itself again on launch. When work requires it, wake with W and verify the original conversation resumes.
 - **고급 설정 → AGY 연결 점검·복구** checks live conversations and saved IDs. Intentional stops stay stopped. Only an unexpected outage with no work, held input or existing terminal can be restored after individual confirmation. Check the saved conversation again after launch. **재부팅 전 대화 점검** includes live AGY seats and skips intentional stops.
 - For an unconfirmed wake, check the original queue item and the current session first. Never use a fresh launch to resolve missing conversation evidence. An automatic periodic snapshot may carry the previous conversation only when OpenRig selects it automatically. Keep the local manager or Linux idle bridge connected. Claude and unknown runtimes have no sleep or recovery adapter.
 
