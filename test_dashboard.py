@@ -407,6 +407,12 @@ class Projects(unittest.TestCase):
         self.temp = TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = d.Path(self.temp.name)
+        env = patch.dict(os.environ, {'XDG_CONFIG_HOME': str(self.root/'xdg')})
+        env.start()
+        self.addCleanup(env.stop)
+        which = patch.object(d.projects.shutil, 'which', return_value=None)
+        which.start()
+        self.addCleanup(which.stop)
         cfg = patch.object(p, 'CONFIG', self.root/'settings')
         cfg.start()
         self.addCleanup(cfg.stop)
@@ -455,15 +461,15 @@ class Projects(unittest.TestCase):
         app = base/'factory'/'apps'/'한글 앱'
         app.mkdir(parents=True)
         (base/'file.txt').touch()
-        with patch.object(d.Path, 'home', return_value=self.root):
+        with patch('project_browser._start_folder', return_value=base.resolve()):
             keys = ['+', d.c.KEY_DOWN, '\n', d.c.KEY_DOWN, d.c.KEY_RIGHT,
-                    d.c.KEY_LEFT, '\n', '한', ' ']
+                    d.c.KEY_LEFT, '\n', '한', ' ', d.c.KEY_F2, '\n']
             self.assertEqual(self.pick(keys), str(app.resolve()))
             self.assertEqual(d.projects.load(), (str(app.resolve()), [str(app.resolve())]))
             self.assertEqual(self.pick(['+', 'f', '\n', '\n']), str(app.parents[1].resolve()))
 
     def test_browser_cancel_and_no_match(self):
-        with patch.object(d.Path, 'home', return_value=self.root):
+        with patch('project_browser._start_folder', return_value=self.root.resolve()):
             self.assertIsNone(self.pick(list('+missing\n \x1b\x1b')))
             self.assertEqual(d.projects.load(), (None, []))
             self.assertEqual(self.pick(['+', '\n']), str(self.root.resolve()))
@@ -473,8 +479,7 @@ class Projects(unittest.TestCase):
         for _ in range(2):
             self.assertEqual(self.pick(list('+\x0c'+path+'\n')), path)
         self.assertEqual(d.projects.load(), (path, [path]))
-        with self.assertRaises(p.Notice):
-            self.pick(list('+\x0crelative\n'), path)
+        self.assertEqual(self.pick(list('+\x0crelative\n\x1b\x1b'), path), path)
         self.assertEqual(d.projects.load(), (path, [path]))
 
     def test_request(self):

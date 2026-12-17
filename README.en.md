@@ -6,7 +6,7 @@
 
 # OpenRig Dashboard
 
-**Linux & macOS** · Herdr TUI · v2.7.0
+**Linux & macOS** · Herdr TUI · v2.8.0
 
 The dashboard counts non-Kernel team seats. Recovery counts Codex seats including Kernel. Both show 휴면 for registered sleepers, 수동 중지 for manual stops, 오프라인 for disconnected seats and 확인 필요 for uncertain registrations. The Linux idle-bridge status action reads registrations without waking seats.
 
@@ -165,11 +165,25 @@ echo '{"id":"close","method":"popup.close","params":{}}' | nc -w 2 -U "$HOME/.co
 
 ## Select a project
 
-1. Press `P`, then `+` to browse folders. Start in `~/Documents/workspace` or your home directory if it is missing. Type to filter, use ↑ ↓ to move, Enter or → to open a folder, and ← to go up. Press Space to register the highlighted folder or choose the first row inside it to register the current folder. Ctrl+L accepts an absolute or `~/` path. Only registered folders appear in the project list.
-2. Type to filter, then use ↑ ↓ and Enter. Ctrl+U clears the filter and Ctrl+D clears the selection. Press Ctrl+X and confirm with Y to remove an entry from the list. The folder stays on disk. Esc returns to the dashboard.
-3. Press `Q` in the seat view, type the task, then press Enter to review the destination, absolute path and request. Confirm with Y. If the directory disappears, select again. Clearing the selection sends only the original request.
+Press `P` for one column below 80 terminal cells, two from 80 and three from 120. The footer shows the focused path. Press `?` for actions.
 
-The last selection and custom paths are saved locally in `~/.config/openrig-dashboard/projects.json` and shared across teams on this machine. The path travels in the task body. The Lead keeps its working directory.
+| Keys | Action |
+|---|---|
+| Type, Ctrl+U | Search by name, Korean initials or path, clear search |
+| Arrows, Tab / Shift+Tab | Navigate, jump to next / previous group |
+| Enter, Ctrl+D, Esc | Select, clear selection, return |
+| + | Browse folders. Enter or → opens a folder, ← goes up. Press Enter on the first row or use Ctrl+L with an absolute or `~/` path to register and select immediately. |
+| Ctrl+F | Choose a folder, then press Enter on the first row or Ctrl+F to scan for Git, Node.js, Python, Rust and Go projects. |
+| Space, Ctrl+T | Mark multiple projects. Use Ctrl+T while filtering. |
+| Ctrl+G, Ctrl+N | Group marked or focused items, rename the current group |
+| Ctrl+R, Ctrl+S, Ctrl+E | Reorder within a group, set group color, rename the focused entry |
+| Ctrl+X | Unregister marked or focused entries after Y confirmation. Folders stay on disk. |
+
+In the browser or scan results, use Space to toggle folders, Tab to review and Ctrl+A/D to mark or unmark filtered rows. F2 or Ctrl+S saves, Esc discards staged changes. Removing registrations requires confirmation. Scans run only on request and stop at 3,000 directories, 50,000 entries or depth 15.
+
+**Storage** · When `pj` or `$XDG_CONFIG_HOME/my-tui/config.json` (default `~/.config/my-tui/config.json`) exists, edits and removals affect the shared local `pj` catalog, including groups, order and color. Dashboard-only entries are backed up and merged on the first catalog edit. Selecting a project leaves pj settings and visit history unchanged. Without pj, Dashboard uses `~/.config/openrig-dashboard/projects.json` and requires no Node.js.
+
+The selection applies to all teams on this machine. Press `Q` in seat view, enter a task and press Enter to review the Lead, absolute path and request before confirming with Y. The path travels in the task body. The Lead keeps its working directory. Clearing the selection sends only the original request.
 
 ## Local behavior
 
