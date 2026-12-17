@@ -513,6 +513,103 @@ def demand_root():
     return localrig.HOME/'.local/share/openrig/on-demand'
 
 
+def sleep_labels(rows, on_wait=None):
+    """Use the manager's registration, never the stop flag alone, as wake evidence."""
+    import hashlib
+    stopped = [r for r in rows if r.get('sessionStatus') == 'exited' and r.get('intentionallyStopped')]
+    if not stopped:
+        return {}
+    labels = {}
+    try:
+        root = demand_root()
+        bridge = idle_bridge()
+        if not (root/'manager.py').is_file():
+            if not bridge:
+                return {r['canonicalSessionName']:'수동 중지' for r in stopped}
+            reply = json.loads(localrig.run(str(bridge),'status',timeout=5,on_wait=on_wait))
+            for r in stopped:
+                name = r['canonicalSessionName']
+                item = reply.get(name) if isinstance(reply,dict) else None
+                if (isinstance(item,dict) and item.get('rigId') == r['rigId']
+                        and item.get('managed') in (True,False)):
+                    labels[name] = '휴면' if item['managed'] else '수동 중지'
+            return labels
+        full = None
+        if any('nodeId' not in r or 'resumeToken' not in r for r in stopped):
+            full = {r['canonicalSessionName']:r for r in
+                    localrig.rig('ps','--nodes','-A','--full',on_wait=on_wait)}
+    except (localrig.Notice, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return {}
+    for seat in stopped:
+        name = seat['canonicalSessionName']
+        if not name or '/' in name:
+            continue
+        try:
+            r = full[name] if full is not None else seat
+            if (r['rigId'] != seat['rigId'] or r['sessionStatus'] != 'exited'
+                    or not r['intentionallyStopped'] or r.get('heldReason')):
+                continue
+            path = root/(name+'.json')
+            if path.is_symlink():
+                continue
+            try:
+                record = json.loads(path.read_text())
+            except FileNotFoundError:
+                labels[name] = '수동 중지'
+                continue
+            if record['phase'] in ('cancelled','awake','armed'):
+                labels[name] = '수동 중지'
+            elif record['phase'] == 'stopped' and all(record.get(k) for k in ('snapshot','item','since')):
+                identity = [r['rigId'],r['nodeId'],r['logicalId'],r['cwd'],
+                            hashlib.sha256(r['resumeToken'].encode()).hexdigest()]
+                if identity == record['id']:
+                    labels[name] = '휴면'
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return labels
+
+
+def seat_state(row, labels):
+    if row.get('needsAttention'):
+        return '확인 필요',4
+    if row['sessionStatus'] != 'running':
+        if row['sessionStatus'] != 'exited' or not row.get('intentionallyStopped'):
+            return '오프라인',4
+        label = labels.get(row.get('canonicalSessionName'),'확인 필요')
+        return label,3 if label == '휴면' else 4
+    if row['startupStatus'] != 'ready':
+        return '시작 중',4
+    activity = row.get('activity') or (row.get('activityState') or {}).get('display')
+    if activity == 'working' or row.get('inProgressWorkCount'):
+        return '작업 중',1
+    if activity == 'idle':
+        return '대기',2
+    return '확인 중',4
+
+
+_motion = {}
+
+def display_states(rows, jobs=(), on_wait=None):
+    # Debounce only ambiguous Codex samples. Never feed display labels into stop checks.
+    now = time.monotonic()
+    linked = {q[field] for q in jobs for field in ('sourceSession','destinationSession')}
+    pending = {}
+    labels = sleep_labels(rows,on_wait)
+    for r in rows:
+        label = seat_state(r,labels)
+        name = r.get('canonicalSessionName')
+        if (label[0] == '작업 중' and r.get('runtime') == 'codex' and name and name not in linked
+                and r.get('hasAssignedWork') is False and r.get('assignedWorkCount') == 0
+                and r.get('pendingWorkCount') == 0 and (r.get('agentActivity') or {}).get('state') in ('unknown','running')):
+            key = (r['rigId'], name)
+            pending[key] = _motion.get(key, now)
+            if now - pending[key] < 4:
+                label = ('확인 중', 3)
+        r['_display'] = label
+    _motion.clear()
+    _motion.update(pending)
+
+
 def demand_identity(row):
     import hashlib
     if (row.get('runtime') != 'codex' or row.get('restorePolicy') != 'resume_if_possible'

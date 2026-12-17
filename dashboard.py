@@ -8,6 +8,7 @@ from contextlib import contextmanager, ExitStack
 from pathlib import Path
 
 import projects
+import recovery
 import localrig as policy
 from localrig import RIG, Notice
 
@@ -31,15 +32,6 @@ def worker(k):
 
 def running(r):
     return r['sessionStatus']=='running'
-
-def state(r):
-    if r['needsAttention']: return '확인 필요',4
-    if not running(r):
-        return ('휴면',3) if r['intentionallyStopped'] else ('오프라인',4)
-    if r['startupStatus']!='ready': return '시작 중',4
-    if r['activity']=='working': return '작업 중',1
-    if r['activity']=='idle': return '대기',2
-    return '확인 중',4
 
 previous = {}
 def resources(on_wait=None):
@@ -83,26 +75,8 @@ def resources(on_wait=None):
         result[name]=(round(mem/1024) if mem else None,cpu)
     return result
 
-_motion = {}
-
-def display_states(seats, jobs):
-    # Debounce only ambiguous Codex samples. Never feed display labels into stop checks.
-    now = time.monotonic()
-    linked = {q[field] for q in jobs for field in ('sourceSession','destinationSession')}
-    pending = {}
-    for r in seats.values():
-        label = state(r)
-        name = r.get('canonicalSessionName')
-        if (label[0] == '작업 중' and r.get('runtime') == 'codex' and name and name not in linked
-                and r.get('hasAssignedWork') is False and r.get('assignedWorkCount') == 0
-                and r.get('pendingWorkCount') == 0 and (r.get('agentActivity') or {}).get('state') in ('unknown','running')):
-            key = (r['rigId'], name)
-            pending[key] = _motion.get(key, now)
-            if now - pending[key] < 4:
-                label = ('확인 중', 3)
-        r['_display'] = label
-    _motion.clear()
-    _motion.update(pending)
+def display_states(seats, jobs, on_wait=None):
+    recovery.display_states(seats.values(),jobs,on_wait)
 
 
 def snapshot(on_wait=None):
@@ -111,7 +85,7 @@ def snapshot(on_wait=None):
     order,roles=policy.discover(seats,policy.load_roles())
     active={r['canonicalSessionName'] for r in seats.values() if r['canonicalSessionName']}
     jobs=[q for q in policy.queue(on_wait=on_wait) if {q['sourceSession'],q['destinationSession']} & active]
-    display_states(seats,jobs)
+    display_states(seats,jobs,on_wait)
     keys,leaders,roster,addresses=order,roles,seats,active
     try: stats=resources(on_wait)
     except (OSError,ValueError,subprocess.SubprocessError): stats={}
@@ -185,7 +159,6 @@ def batch_fleet(target=None):
 
 
 def batch_candidates(*, managed=False):
-    import recovery
     current, order, roles = batch_fleet()
     rows = recovery.roster(None)
     ready, skipped = [], []
@@ -216,7 +189,6 @@ def batch_candidates(*, managed=False):
 
 
 def batch_stop(win):
-    import recovery
     win.erase()
     put(win,2,1,'로컬 팀원 일괄 종료 검사 중…',1)
     win.refresh()
@@ -754,7 +726,7 @@ def draw(win,data,idx,queue_mode,pos,msg,project=None):
     if w>=50: put(win,0,w-12,time.strftime('%H:%M:%S'),3)
     metric='RSS' if sys.platform=='darwin' else 'PSS'
     total=str(mem) if mem else '—'
-    put(win,1,1,f'실행 {n}/{len(seats)}    작업 {len(jobs)}    {metric} {total} MiB    {os.uname().nodename.split(".")[0]}',2)
+    put(win,1,1,f'일반 좌석 실행 {n}/{len(seats)}  열린 큐 {len(jobs)}  {metric} {total} MiB  {os.uname().nodename.split(".")[0]}',2)
     if h<10 or w<48:
         put(win,3,1,'M 관리 · 48열 × 10행 이상으로 늘려 주세요',4)
         put(win,h-1,1,'Esc / X 닫기',1)
@@ -795,7 +767,7 @@ def draw(win,data,idx,queue_mode,pos,msg,project=None):
             role=('  └ '+node if any(t==team for t,n in leaders) else team+' / '+node)
             if lead:
                 role='★ '+team+(' / '+node if len(team)+len(node)<=17 else ' Lead')
-            label,color=r.get('_display') or state(r)
+            label,color=r.get('_display') or recovery.seat_state(r,{})
             count=sum(q['destinationSession']==address(k) for q in jobs)
             ram,cpu=stats.get(address(k),(None,None))
             if i==idx: put(win,y,0,' '*(w-1),5)
@@ -933,7 +905,6 @@ def blocked_panel(win):
 
 
 def session_panel(win):
-    import recovery
     index = 0
     message = ''
     refresh = True
@@ -1010,7 +981,6 @@ def session_panel(win):
 
 def management_panel(win,dedicated=False):
     import management as mg
-    import recovery
     import fleet_codex as fleet
 
     def progress(message):
@@ -1048,8 +1018,8 @@ def management_panel(win,dedicated=False):
                     data=(None,None,None,False)
                 if refresh or data!=last:
                     progress('이 장비의 Kernel 및 일반 좌석 확인 중…')
-                    report=mg.seats(fleet.output,data[0])
-                    sampled=time.strftime('%H:%M:%S')
+                report=mg.seats(fleet.output,data[0])
+                sampled=time.strftime('%H:%M:%S')
                 try:
                     held_count = str(len(policy.blocked_items()))+'건'
                 except (Notice, ValueError, KeyError, OSError, subprocess.SubprocessError):

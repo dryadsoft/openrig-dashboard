@@ -285,6 +285,32 @@ class RecoveryTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(r.localrig.Notice):
                 r.session_plan(dict(selected,agentActivity=dict(hook,**change)),tile=())
 
+    def test_sleep_label_requires_matching_registration(self):
+        import json
+        row = dict(seat('starter','dev.build',manual=True),canonicalSessionName='dev-build@starter',
+                   runtime='codex',cwd='/work',resumeType='codex_id')
+        name = row['canonicalSessionName']
+        record = dict(phase='stopped',id=r.demand_identity(row),snapshot='id',item='prev',since='when')
+        with tempfile.TemporaryDirectory() as tmp, patch.object(r,'demand_root',return_value=Path(tmp)), \
+             patch.object(r,'idle_bridge',return_value=None):
+            (Path(tmp)/'manager.py').touch()
+            path = Path(tmp)/(name+'.json')
+            self.assertEqual(r.sleep_labels([row])[name],'수동 중지')
+            path.write_text(json.dumps(record))
+            self.assertEqual(r.sleep_labels([row])[name],'휴면')
+            self.assertEqual(r.sleep_labels([dict(row,resumeToken='changed')]),{})
+            path.write_text('{')
+            self.assertEqual(r.sleep_labels([row]),{})
+
+    def test_host_sleep_status_is_batched_and_read_only(self):
+        import json
+        rows = [seat('team',k,manual=True) for k in ('dev.build','dev.qa','dev.review')]
+        reply = {r['canonicalSessionName']:dict(rigId=r['rigId'],managed=i==0) for i,r in enumerate(rows[:2])}
+        with tempfile.TemporaryDirectory() as tmp,patch.object(r,'demand_root',return_value=Path(tmp)), \
+             patch.object(r,'idle_bridge',return_value='bridge'),patch.object(r.localrig,'run',return_value=json.dumps(reply)) as run:
+            self.assertEqual(r.sleep_labels(rows),{'dev.build@team':'휴면','dev.qa@team':'수동 중지'})
+            run.assert_called_once_with('bridge','status',timeout=5,on_wait=None)
+
     def test_host_sleep_receipt_requires_matching_ticket_and_stop(self):
         row = dict(self.session_fixture(),cwd='/work')
         ticket = 'b'*64

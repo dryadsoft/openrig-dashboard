@@ -116,15 +116,19 @@ def actions(data, report=None):
 
 def summarize(rows, active):
     groups, details = [], []
-    pending = unknown = total = stopped = 0
+    pending = unknown = total = 0
+    counts = {}
+    recovery.display_states(rows)
+    teams = {r["rigName"] for r in rows if r["rigName"] != "kernel"}
     for kernel,title in [(True,'Kernel'),(False,'일반 좌석')]:
         group = [r for r in rows if (r['rigName']=='kernel')==kernel]
         live = matched = 0
         for r in group:
-            name = r['logicalId'] if kernel else r['canonicalSessionName']
+            name = r['logicalId'] if kernel or len(teams)==1 else r['logicalId']+'@'+r['rigName']
+            label = r['_display'][0]
             if r['sessionStatus']!='running':
-                stopped += 1
-                details.append('  중지     '+name)
+                counts[label] = counts.get(label,0)+1
+                details.append('  —          '+name+' · '+label)
                 continue
             live += 1
             version = fleet.actual(r)
@@ -139,8 +143,7 @@ def summarize(rows, active):
             else:
                 mark = '!'
                 pending += 1
-            work = ' · 작업 중' if r.get('inProgressWorkCount') else ''
-            details.append(f'{mark} {version:<9}'+name+work)
+            details.append(f'{mark} {version:<9}  '+name+' · '+label)
         total += live
         groups.append(f'{title} {matched}/{live}' if live and active else f'{title} {live}개 실행')
     if not active:
@@ -152,12 +155,13 @@ def summarize(rows, active):
     elif unknown:
         status = '좌석 적용 확인 필요'
     else:
-        status = f'실행 중인 {total}개 좌석 적용 완료'
+        status = f'Codex 실행 {total}/{len(rows)} · 실행 좌석 적용 완료'
     if unknown:
         status += f' · 미확인 {unknown}개'
-    if stopped:
-        groups.append(f'중지 {stopped}')
-    return Report([status, '   '.join(groups)], ['실행 버전  ✓ 일치  ! 미적용  ? 미확인']+details,
+    other = '  '.join(f'{label} {count}' for label,count in counts.items())
+    if other:
+        groups.append(other)
+    return Report([status, '  '.join(groups)], ['Codex 버전  ✓ 일치  ! 미적용  ? 미확인']+details,
                   pending, unknown)
 
 

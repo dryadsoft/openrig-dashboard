@@ -6,7 +6,9 @@
 
 # OpenRig Dashboard
 
-**Linux & macOS** · Herdr TUI · v2.6.0
+**Linux & macOS** · Herdr TUI · v2.6.1
+
+The dashboard counts non-Kernel team seats. Recovery counts Codex seats including Kernel. Both show 휴면 for registered sleepers, 수동 중지 for manual stops, 오프라인 for disconnected seats and 확인 필요 for uncertain registrations. The Linux idle-bridge status action reads registrations without waking seats.
 
 Open a popup in Herdr to inspect local OpenRig teams, check the queue, assign work to a Lead, and wake idle workers. Each installation manages the computer it runs on. No SSH connection or central server is required. The dashboard interface is in Korean.
 

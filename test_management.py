@@ -144,9 +144,23 @@ class Fleet(unittest.TestCase):
         with patch.object(f,'actual',return_value='0.177.4') as actual:
             report=mg.summarize(rows,'0.177.4')
         self.assertEqual(actual.call_count,6)
-        self.assertIn('6개 좌석 적용 완료',report.summary[0])
+        self.assertIn('Codex 실행 6/13',report.summary[0])
         self.assertIn('일반 좌석 3/3',report.summary[1])
-        self.assertIn('중지 7',report.summary[1])
+        self.assertIn('오프라인 7',report.summary[1])
+
+    def test_same_labels_for_both_views(self):
+        import dashboard as d
+        rows = [dict(seat(name+'@team'),logicalId=name,sessionStatus='exited',intentionallyStopped=True)
+                for name in ('sleep','manual','unknown','offline')]
+        rows[-1]['intentionallyStopped'] = False
+        with patch.object(mg.recovery,'sleep_labels',return_value={'sleep@team':'휴면','manual@team':'수동 중지'}):
+            d.display_states(dict(enumerate(rows)),[])
+            expected = [r['_display'][0] for r in rows]
+            report = mg.summarize(rows,'0.178.0')
+        self.assertEqual(expected,['휴면','수동 중지','확인 필요','오프라인'])
+        for row,label in zip(rows,expected):
+            self.assertIn(row['logicalId']+' · '+label,' '.join(report.lines))
+            self.assertIn(label+' 1',report.summary[1])
 
     def test_unknown_does_not_report_complete(self):
         with patch.object(f,'actual',return_value='미확인'):
