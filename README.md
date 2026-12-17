@@ -4,7 +4,7 @@
 
 # OpenRig Dashboard
 
-**Linux 및 Mac 지원** · Herdr TUI · v2.10.0
+**Linux 및 Mac 지원** · Herdr TUI · v2.10.1
 
 대시보드는 Kernel을 제외한 일반 좌석을, 복구·업데이트 화면은 Kernel을 포함한 Codex 좌석을 집계합니다. 휴면은 자동 호출 등록이 확인된 좌석, 수동 중지는 직접 다시 호출해야 하는 좌석입니다. 예기치 않게 끊긴 좌석은 오프라인으로, 등록 정보를 확인할 수 없는 좌석은 확인 필요로 표시합니다. Linux idle-bridge의 status는 자동 호출 등록 여부를 읽기 전용으로 조회합니다.
 

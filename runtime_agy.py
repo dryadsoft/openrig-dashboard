@@ -15,6 +15,16 @@ RUNTIMES = {name: Runtime('agy', 'AGY', 'community:' + name,
             for name in ('agy-plain', 'antigravity')}
 
 
+def empty_prompt(screen):
+    lines = screen.rstrip().splitlines()
+    if len(lines) < 4 or not lines[-1].startswith('? for shortcuts'):
+        return False
+    plain = lines[-3] == '>' and set(lines[-4]) == set(lines[-2]) == {'─'}
+    auto = lines[-3] == '> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)'
+    return (plain or auto) and not any(text in screen.lower() for text in (
+        'esc to interrupt', 'esc to cancel', 'run this command?', 'press up to edit queued messages'))
+
+
 def validate(row):
     runtime = RUNTIMES.get(row.get('runtime'))
     if not runtime or not runtime.restorable(row) or not re.fullmatch(

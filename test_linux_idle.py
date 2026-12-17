@@ -224,3 +224,41 @@ class LinuxAgyBridgeTests(unittest.TestCase):
         self.native.symlink_to(self.native.with_suffix(".db-wal"))
         with self.assertRaisesRegex(ValueError, "symlink"):
             self.bridge("saved")
+
+    def test_updater_child_can_verify_live_but_never_authorize_stop(self):
+        import shutil
+        helper = self.proc.parent/'22'
+        shutil.copytree(self.proc,helper,symlinks=True)
+        (self.proc/'task/21/children').write_text('22')
+        (helper/'cmdline').write_bytes(
+            b'agy\0--bg-updater\0--app_data_dir=antigravity-cli\0--gemini_dir=.gemini\0')
+        self.assertEqual(self.bridge('live'),'live')
+        with self.assertRaisesRegex(ValueError, 'background process'):
+            self.bridge('prepare')
+        (helper/'cmdline').write_bytes(b'agy\0--conversation=another\0')
+        with self.assertRaisesRegex(ValueError,'live conversation'):
+            self.bridge('live')
+
+    def test_rotated_executable_must_match_native_launch_and_owner(self):
+        binary = self.home/'.local/bin/agy'
+        old = binary.with_name('agy.1234567890123456789.old')
+        binary.rename(old)
+        binary.touch(mode=0o700)
+        (self.proc/'exe').unlink()
+        (self.proc/'exe').symlink_to(old)
+        with self.assertRaisesRegex(ValueError, 'live conversation'):
+            self.bridge('live')
+        (self.proc/'cmdline').write_bytes(str(binary).encode()+b'\0--conversation\0saved-id\0')
+        self.assertEqual(self.bridge('live'),'live')
+        old.chmod(0o777)
+        with self.assertRaisesRegex(ValueError, 'live conversation'):
+            self.bridge('live')
+
+    def test_motion_requires_exact_empty_prompt(self):
+        self.node.update(activity='working',agentActivity={'state':'running'})
+        self.status['activityState'].update(activity='working',decidedBy='window-sampling')
+        self.screen = '────\n>\n────\n? for shortcuts  auto'
+        self.assertEqual(len(self.bridge('prepare')),64)
+        self.screen = self.screen.replace('>','> draft')
+        with self.assertRaisesRegex(ValueError,'not idle'):
+            self.bridge('prepare')

@@ -140,3 +140,14 @@ class RuntimeTests(unittest.TestCase):
              patch.object(agy,'proof') as proof,patch.object(recovery,'idle_bridge',return_value=None):
             self.assertIn('1/1',recovery.continuity_report(Mock())[0])
             proof.assert_called_once_with(rows[1],'live',None)
+
+    def test_agy_idle_display_does_not_change_raw_state(self):
+        row = dict(sample(),activity='working')
+        screen = '────\n>\n────\n? for shortcuts   auto'
+        with patch.object(localrig,'run',return_value=screen):
+            recovery.display_states([row])
+            self.assertEqual(row['_display'][0],'대기')
+            self.assertEqual(row['activity'],'working')
+            recovery.display_states([row],[dict(sourceSession='lead',destinationSession=row['canonicalSessionName'])])
+            self.assertEqual(row['_display'][0],'작업 중')
+        self.assertFalse(agy.empty_prompt('Run this command?\n'+screen))

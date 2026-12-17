@@ -632,6 +632,16 @@ def display_states(rows, jobs=(), on_wait=None):
             pending[key] = _motion.get(key, now)
             if now - pending[key] < 4:
                 label = ('확인 중', 3)
+        if (label[0] == '작업 중' and runtimes.family(r) == 'agy' and name and name not in linked
+                and r.get('hasAssignedWork') is False and r.get('assignedWorkCount') == 0
+                and r.get('pendingWorkCount') == 0 and not r.get('inProgressWorkCount')
+                and not r.get('arbitratedNeedsInput') and not r.get('heldReason')):
+            try:
+                screen = localrig.run('tmux','capture-pane','-pt','='+name+':',on_wait=on_wait,timeout=3)
+                if runtime_agy.empty_prompt(screen):
+                    label = ('대기',2)
+            except (OSError,subprocess.SubprocessError,localrig.Notice):
+                pass
         r['_display'] = label
     _motion.clear()
     _motion.update(pending)

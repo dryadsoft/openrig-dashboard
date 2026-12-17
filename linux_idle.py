@@ -14,6 +14,7 @@ import time
 
 # The host adapter owns local paths, CLI integration and topology policy.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from runtime_agy import empty_prompt
 from linux_host import (
     ACTIVE,
     BASE,
@@ -121,8 +122,16 @@ def free(n):
         and verified(n)
         and no_work(n)
         and ((n["activity"] == "idle" and (n.get("agentActivity") or {}).get("state") in ("idle", "unknown"))
-             or (agy(n) and (n.get("agentActivity") or {}).get("decidedBy") == "window-sampling"))
+             or (agy(n) and n["activity"] == "working" and idle_redraw(n)))
     )
+
+
+def idle_redraw(n):
+    # Compact ps omits the evidence behind working. Re-read it before relying on
+    # ready_prompt, which also validates a detached, empty, child-free pane.
+    activity = rig("seat", "status", n["canonicalSessionName"])["activityState"]
+    return (activity.get("decidedBy") == "window-sampling" and activity.get("activity") == "working"
+            and not activity.get("backgroundWork") and activity["needsInput"]["count"] == 0)
 
 
 def evidence_window(active=None):
@@ -141,6 +150,7 @@ def process_tree(pid, n, quiet=False):
     pending = [pid]
     seen = set()
     found = []
+    children_of_agent = set()
     while pending:
         p = PROC / pending.pop()
         require(p.name.isdecimal() and p.name not in seen and len(seen) < 256, "unexpected process tree")
@@ -155,18 +165,36 @@ def process_tree(pid, n, quiet=False):
                 installed = shutil.which("agy")
                 if installed:
                     binaries.append(Path(installed))
-                require(any(binary.is_file() and binary.samefile(executable) for binary in binaries)
+                # AGY renames its still-running binary during a background update.
+                # Only recognize the original command path and its own sibling backup.
+                rotated = (args[0] == os.fsencode(HOME / ".local/bin/agy")
+                           and executable.parent == (HOME / ".local/bin").resolve()
+                           and re.fullmatch(r"agy[.][0-9]{19}[.]old", executable.name)
+                           and executable.stat().st_uid == os.getuid()
+                           and executable.parent.stat().st_uid == os.getuid()
+                           and not executable.parent.stat().st_mode & 0o002
+                           and executable.samefile(p / "exe"))
+                require((rotated or any(binary.is_file() and binary.samefile(executable) for binary in binaries))
                         and executable.stat().st_uid in (0, os.getuid())
-                        and not executable.stat().st_mode & 0o022 and agy_args_match(args, digest),
-                        "AGY conversation process mismatch")
+                        and not executable.stat().st_mode & 0o022, "AGY executable mismatch")
+                if (not quiet and p.name in children_of_agent and args[1:] == [
+                        b"--bg-updater", b"--app_data_dir=antigravity-cli", b"--gemini_dir=.gemini", b""]):
+                    # This short-lived helper is not a second native conversation.
+                    # An idle check still rejects all children of the conversation.
+                    require(not any(child.read_text().split() for child in (p / "task").glob("*/children")),
+                            "unexpected updater child")
+                    continue
+                require(agy_args_match(args, digest), "AGY conversation process mismatch")
             found.append(
                 (p.name, (p / "stat").read_text().rsplit(")", 1)[1].split()[19])
             )
             if not digest:
                 continue
         elif quiet and digest:
-            require(proc in ("sh", "zsh", "bash", "dash"), "AGY background process")
+            require(not found and proc in ("sh", "zsh", "bash", "dash"), "AGY background process")
         children = [pid for child in (p / "task").glob("*/children") for pid in child.read_text().split()]
+        if digest and found and p.name == found[0][0]:
+            children_of_agent.update(children)
         if quiet and digest:
             require(len(children) == (0 if proc == expected else 1), "AGY background process")
         pending.extend(children)
@@ -258,6 +286,17 @@ def pane(n, quiet=False):
         "pane unavailable",
     )
     process = process_tree(pid, n, quiet)
+    if agy(n) and TRACK_QUIET and not quiet and no_work(n):
+        # AGY redraws can keep window_activity fresh while the prompt is idle.
+        # Only count identical empty screens and uninterrupted samples.
+        path = clean_file(STATE / ("quiet-agy-" + slug(n["uid"]) + ".json"), True)
+        screen = run("tmux", "capture-pane", "-pt", "=" + n["canonicalSessionName"] + ":")
+        if empty_prompt(screen):
+            key = sha(json.dumps([process, paneid, inp, screen, generation(n)[2]]).encode())
+            out = quiet_sample(path, key, int(time.time()))
+        else:
+            path.unlink(missing_ok=True)
+            out = int(time.time())
     if n["runtime"] == "codex" and TRACK_QUIET and int(out) > time.time() - TIMEOUT:
         try:
             out = codex_quiet(n, process, paneid, inp)
@@ -284,12 +323,7 @@ def ready_prompt(n):
             return False
         pane(n, quiet=True)
         screen = run("tmux", "capture-pane", "-pt", "=" + name + ":")
-        lines = screen.rstrip().splitlines()
-        if not (len(lines) >= 4
-                and (lines[-3] == "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)"
-                     or (lines[-3] == ">" and set(lines[-4]) == set(lines[-2]) == {"─"}))
-                and lines[-1].startswith("? for shortcuts")
-                and "esc to interrupt" not in screen.lower()):
+        if not empty_prompt(screen):
             return False
     return (
         s["origin"] == "launched"

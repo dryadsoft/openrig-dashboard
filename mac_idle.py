@@ -96,11 +96,9 @@ def verify_agy_wake(before, after):
           and agy_verified(after, name), 'different or unverified AGY conversation')
 
 def agy_prompt(screen):
-    lines=screen.rstrip().splitlines()
-    return (len(lines)>=4
-            and (lines[-3]=='> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)'
-                 or (lines[-3]=='>' and set(lines[-4])==set(lines[-2])=={'─'}))
-            and lines[-1].startswith('? for shortcuts') and 'esc to interrupt' not in screen.lower())
+    from runtime_agy import empty_prompt
+    return empty_prompt(screen)
+
 
 def identity(x):
     check(x['restorePolicy']=='resume_if_possible','no resume policy')
