@@ -1,16 +1,28 @@
-<p align="center">
-  <a href="https://github.com/dryadsoft/openrig-dashboard/blob/main/README.md"><kbd> 🇰🇷 한국어 </kbd></a>
-  &nbsp;
-  <a href="https://github.com/dryadsoft/openrig-dashboard/blob/main/README.en.md"><kbd> 🇺🇸 English </kbd></a>
-</p>
+**사람용 사용 설명서** · [한국어](README.md) · [English](README.en.md)
+
+**AI용 운영 설명서** · [한국어](AI.md) · [English](AI.en.md)
 
 # OpenRig Dashboard
 
-**Linux 및 Mac 지원** · Herdr TUI · v2.8.0
+**Linux 및 Mac 지원** · Herdr TUI · v2.8.1
 
 대시보드는 Kernel을 제외한 일반 좌석을, 복구·업데이트 화면은 Kernel을 포함한 Codex 좌석을 집계합니다. 휴면은 자동 호출 등록이 확인된 좌석, 수동 중지는 직접 다시 호출해야 하는 좌석입니다. 예기치 않게 끊긴 좌석은 오프라인으로, 등록 정보를 확인할 수 없는 좌석은 확인 필요로 표시합니다. Linux idle-bridge의 status는 자동 호출 등록 여부를 읽기 전용으로 조회합니다.
 
 Herdr에서 로컬 OpenRig 팀의 상태와 작업 큐를 확인하고, Lead에게 작업을 맡기거나 팀원을 호출할 수 있는 팝업입니다. 새 워크스페이스를 만들지 않습니다.
+
+## 처음 사용하는 순서
+
+처음 설치한다면 [직접 따라 하기](#manual) 또는 [AI 설치 지침](#ai-install)부터 확인하세요. 좌석이 실행되는 장비에서 팝업을 엽니다.
+
+1. 단축키를 등록했다면 Herdr 접두키(기본 `Ctrl+B`)를 눌렀다 놓고 소문자 `d`를 누르세요. `herdr plugin action invoke local.openrig.open`으로도 열 수 있습니다. 좌석 조작에는 가로 48칸, 세로 10줄 이상이 필요합니다.
+2. 상단의 장비명과 팀을 확인하고 `R`로 갱신하세요. `Tab`으로 작업 큐를 열고 작업을 골라 `Enter`로 상세를 읽습니다. 상세를 닫은 뒤 `Tab`으로 좌석 목록에 돌아옵니다. 좌석에서 `Enter`를 누르면 실제 터미널에 연결됩니다. `Ctrl+]`로 분리하세요.
+3. `P`에서 이름을 검색하거나 `+`로 폴더를 등록하세요. 하단 경로를 확인하고 `Enter`로 선택합니다. 선택은 다른 팀에도 유지됩니다. 경로 없이 요청하려면 `P`에서 `Ctrl+D`로 해제하세요.
+4. 원하는 Lead(★) 행에서 `Q`를 누르고 요청을 입력하세요. `Enter`로 대상·경로·본문을 검토합니다. 연습할 때는 `N`으로 돌아가세요. 실제로 보낼 때만 `Y`를 누르고 팝업을 다시 열어 `Tab`으로 큐를 확인하세요.
+5. 메인 화면의 `X`는 팝업만 닫습니다. 여러 팀의 유휴 팀원을 한꺼번에 종료하려면 `A`에서 전체 대상과 자동 호출 가능 여부를 먼저 확인하세요.
+
+**상태 읽기** · 대기는 실행 중인 좌석입니다. 휴면은 자동 호출이 등록된 상태입니다. 수동 중지는 필요할 때 `W`로 호출하세요. 오프라인·확인 필요는 `R`로 갱신한 뒤 `M`에서 원인을 확인하세요. 두 화면의 집계 범위가 다르므로 좌석명과 런타임을 먼저 비교하세요.
+
+[단축키](#사용법) · [프로젝트](#프로젝트-선택) · [복구](#복구와-버전-관리) · [플러그인 업데이트](#업데이트-및-제거)
 
 ## 복구와 버전 관리
 
@@ -62,6 +74,8 @@ https://raw.githubusercontent.com/dryadsoft/openrig-dashboard/main/README.md
 
 - **Herdr TUI 0.9.5+**와 **OpenRig CLI**가 같은 컴퓨터에서 실행 중이어야 합니다. OpenRig 0.7.30을 기준으로 작성했습니다.
 - **Git, tmux, Python 3.9+** 및 Python의 `curses` 모듈이 필요합니다. 공개 저장소이므로 GitHub 로그인은 필요 없습니다.
+
+<a id="ai-install"></a>
 
 <details>
 <summary><strong>AI 설치 지침</strong></summary>
@@ -139,6 +153,8 @@ herdr plugin action invoke local.openrig.open
 | `W` | 복원 계획을 확인하고 좌석 호출 |
 | `A` | 로컬 팀의 유휴 Codex 팀원 일괄 휴면 · 목록 검토 후 Y |
 | `S` | 연결이나 작업이 없는 유휴 팀원 휴면 |
+| `M` | 복구 및 런타임 업데이트 관리 |
+| `B` | Kernel을 포함한 보류 항목 확인 |
 | `P` | 등록 프로젝트 검색, 선택 및 폴더 탐색 |
 | `Q` | Lead에게 한 줄 작업 입력, Enter로 검토, Y로 등록하면 성공 시 팝업 닫기 |
 | ← → | 긴 확인 내용 페이지 이동 |

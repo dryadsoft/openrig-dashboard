@@ -1,16 +1,28 @@
-<p align="center">
-  <a href="https://github.com/dryadsoft/openrig-dashboard/blob/main/README.md"><kbd> 🇰🇷 한국어 </kbd></a>
-  &nbsp;
-  <a href="https://github.com/dryadsoft/openrig-dashboard/blob/main/README.en.md"><kbd> 🇺🇸 English </kbd></a>
-</p>
+**User guides** · [한국어](README.md) · [English](README.en.md)
+
+**AI operator guides** · [한국어](AI.md) · [English](AI.en.md)
 
 # OpenRig Dashboard
 
-**Linux & macOS** · Herdr TUI · v2.8.0
+**Linux & macOS** · Herdr TUI · v2.8.1
 
 The dashboard counts non-Kernel team seats. Recovery counts Codex seats including Kernel. Both show 휴면 for registered sleepers, 수동 중지 for manual stops, 오프라인 for disconnected seats and 확인 필요 for uncertain registrations. The Linux idle-bridge status action reads registrations without waking seats.
 
 Open a popup in Herdr to inspect local OpenRig teams, check the queue, assign work to a Lead, and wake idle workers. Each installation manages the computer it runs on. No SSH connection or central server is required. The dashboard interface is in Korean.
+
+## First session
+
+New installation? [Follow the setup walkthrough](#manual) or [give the installation steps to your assistant](#ai-install). The popup uses Korean labels. Open it on the machine that owns the seats.
+
+1. Press your Herdr prefix (default `Ctrl+B`), release it, then press lowercase `d` if the shortcut is configured. You can also run `herdr plugin action invoke local.openrig.open`. Use at least 48 columns and 10 rows for seat actions.
+2. Check the hostname and team. Press `R` to refresh. `Tab` opens the active queue. Select a job and press `Enter` to read it, then return to the seat list with `Tab`. On a seat, `Enter` attaches to the real terminal. Use `Ctrl+]` to detach.
+3. Press `P`. Type to filter or press `+` to register a folder. Check the path at the bottom and press `Enter`. Use `P` then `Ctrl+D` to clear a previous selection. The same selection applies across teams.
+4. Highlight the intended Lead (★), press `Q` and type a request. Press `Enter` to review the Lead, path and text. Press `N` to return without submitting. Press `Y` only to send real work. Reopen the popup and check the queue with `Tab`.
+5. Press `X` on the main screen to close the popup. This leaves seats running. To stop eligible idle workers across local teams, use `A` and review the full list and wake instructions first.
+
+**Read the state before acting.** 대기 means running and waiting. 휴면 indicates registered wake support. For 수동 중지, use `W` when needed. For 오프라인 or 확인 필요, refresh and inspect `M` before recovery. The dashboard and `M` count different seats, so compare the seat name and runtime first.
+
+[Keys](#controls) · [Projects](#select-a-project) · [Recovery](#recovery-and-version-management) · [Plugin updates](#updates-and-removal)
 
 ## Recovery and version management
 
@@ -57,6 +69,8 @@ Prefer to do it yourself? [Follow the six steps below](#manual).
 ## Requirements
 
 - Run Herdr TUI 0.9.5+ and OpenRig locally on the same computer. The reference CLI version is OpenRig 0.7.30. Make sure Git, tmux, and Python 3.9+ with `curses` are available. No GitHub login is needed.
+
+<a id="ai-install"></a>
 
 <details>
 <summary><strong>AI installation instructions</strong></summary>
@@ -132,6 +146,8 @@ herdr plugin action invoke local.openrig.open
 | `W` | Wake a seat with a valid restore plan |
 | `A` | Review all idle local Codex workers and confirm batch stop with Y |
 | `S` | Stop an idle, unattached worker after confirmation |
+| `M` | Open recovery and runtime update management |
+| `B` | Inspect blocked jobs, including Kernel |
 | `P` | Find, select or add a project |
 | `Q` | Draft a task for the Lead, review with Enter, submit with Y. The popup closes on success. |
 | ← → | Page through a long confirmation |
