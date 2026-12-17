@@ -6,7 +6,7 @@
 
 # OpenRig Dashboard
 
-**Linux & macOS** · Herdr TUI · v2.6.1
+**Linux & macOS** · Herdr TUI · v2.7.0
 
 The dashboard counts non-Kernel team seats. Recovery counts Codex seats including Kernel. Both show 휴면 for registered sleepers, 수동 중지 for manual stops, 오프라인 for disconnected seats and 확인 필요 for uncertain registrations. The Linux idle-bridge status action reads registrations without waking seats.
 
@@ -141,7 +141,7 @@ herdr plugin action invoke local.openrig.open
 
 Brief activity without linked work initially shows as 확인 중. Stop checks use raw state. Batch stop excludes Leads and Kernel, rechecking work, input, conversation and restore plans per seat. Regular attachments block stopping. A single OpenRig Herdr tile with no input for 15 minutes is marked for disconnection in the preview. With the on-demand manager installed, A saves a snapshot for each registered worker and enables wake on a new on-demand assignment from its Lead after checking the stop. Use --no-nudge for sleeping workers. Without the manager the preview explains that W is needed to resume.
 
-An optional user-owned executable at ~/.config/openrig-dashboard/idle-bridge integrates an existing Linux rig-idle service. The dashboard calls prepare and register under the idle lock. The host verifies session identity and the stop event before enabling wake. Plugin installation does not install this helper or a timer.
+An optional user-owned executable at ~/.config/openrig-dashboard/idle-bridge integrates an existing Linux rig-idle service. The dashboard calls prepare and register under the idle lock. The host verifies session identity and the stop event before enabling wake. See the service migration instructions below to connect the bundled logic to an existing timer.
 
 Press `Q` in the seat list to draft a job for the Lead. Pressing `Enter` in that list connects directly to the seat’s terminal, which receives ordinary input including `X`. To close the popup and leave the seat running, press `Esc` on its own or `Ctrl+C`. To return to the seat list, press `Ctrl+]`.
 
@@ -206,6 +206,21 @@ Compare the commit after `github:dryadsoft/openrig-dashboard@` with the first fi
 ```sh
 git ls-remote https://github.com/dryadsoft/openrig-dashboard.git refs/heads/main
 ```
+
+### Connect existing services
+
+Connect an existing host once to manage recovery, idle and wake code with subsequent Herdr GitHub updates. This migration requires jq and Git. It does not provision services or accounts. Check the paths printed by the first Python command before running the last line.
+
+- macOS uses the existing launchd manager.py and recover entry points. The authenticated daemon starter, state, snapshots and 30-second schedule stay local.
+- Linux uses the existing ops/idle.py and idle-bridge entry points for systemd and rig-flow. Keep the host ops modules, one-minute timer, policies, credentials and work history on the machine.
+
+```sh
+root=$(jq -er '.[] | select(.plugin_id=="local.openrig" and .enabled==true) | .plugin_root' "$HOME/.config/herdr/plugins.json")
+python3 "$root/service_setup.py"
+python3 "$root/service_setup.py" --apply
+```
+
+Each invocation checks the enabled GitHub checkout, commit and Python files before operating on seats. Before disabling or removing the plugin, use the printed backup directory with `python3 "$root/service_setup.py" --rollback BACKUP` to restore the prior entry points. Verify with `python3 ~/.local/share/openrig/on-demand/manager.py inspect` on macOS or `rig-idle inspect` on Linux.
 
 ### Local installation and removal
 

@@ -6,7 +6,7 @@
 
 # OpenRig Dashboard
 
-**Linux 및 Mac 지원** · Herdr TUI · v2.6.1
+**Linux 및 Mac 지원** · Herdr TUI · v2.7.0
 
 대시보드는 Kernel을 제외한 일반 좌석을, 복구·업데이트 화면은 Kernel을 포함한 Codex 좌석을 집계합니다. 휴면은 자동 호출 등록이 확인된 좌석, 수동 중지는 직접 다시 호출해야 하는 좌석입니다. 예기치 않게 끊긴 좌석은 오프라인으로, 등록 정보를 확인할 수 없는 좌석은 확인 필요로 표시합니다. Linux idle-bridge의 status는 자동 호출 등록 여부를 읽기 전용으로 조회합니다.
 
@@ -148,7 +148,7 @@ herdr plugin action invoke local.openrig.open
 
 연결된 작업이 없는 Codex 좌석의 짧은 활동 신호는 처음에 확인 중으로 표시합니다. 종료 검사는 원본 상태를 사용합니다. 일괄 종료는 Lead와 Kernel을 제외하고 각 좌석의 작업, 입력, 대화 및 복원 가능 여부를 실행 직전에 다시 확인합니다. 일반 접속은 보호하며 15분 이상 입력 없는 단일 Herdr OpenRig 타일은 연결 종료를 표시한 뒤 포함합니다. 이 Mac과 같이 on-demand 관리자가 설치된 환경에서 A는 등록된 좌석의 복원 스냅샷을 저장하고, 종료 확인 후 새 Lead 작업에 자동으로 응답하도록 휴면 처리합니다. Lead는 on-demand 태그와 --no-nudge를 사용합니다. 관리자가 없으면 확인창에 수동 호출을 안내합니다. 이 경우 W로 복원하세요.
 
-Linux에서는 사용자가 설치한 실행 파일 ~/.config/openrig-dashboard/idle-bridge가 있으면 기존 rig-idle 잠금 안에서 prepare와 register를 호출합니다. 서버에서 세션과 종료 이벤트를 검증한 뒤 자동 호출을 등록합니다. 이 파일과 자동화 서비스는 플러그인 설치에 포함되지 않습니다.
+Linux에서는 사용자가 설치한 실행 파일 ~/.config/openrig-dashboard/idle-bridge가 있으면 기존 rig-idle 잠금 안에서 prepare와 register를 호출합니다. 서버에서 세션과 종료 이벤트를 검증한 뒤 자동 호출을 등록합니다. 연동 로직은 플러그인에 포함되며 기존 서비스와 연결하는 절차는 아래에 있습니다.
 
 좌석 목록에서 `Q`를 누르면 Lead에게 보낼 작업을 작성합니다. `Enter`로 좌석 터미널에 직접 접속하면 일반 입력은 해당 좌석으로 전달됩니다. 이때 `X`도 문자로 입력됩니다. 작업을 중단하지 않고 팝업을 닫으려면 `Esc`를 단독으로 누르거나 `Ctrl+C`를 누르세요. 좌석 목록으로만 돌아가려면 `Ctrl+]`를 사용하세요.
 
@@ -213,6 +213,21 @@ ssh HOST 'herdr plugin update --yes local.openrig && herdr plugin list --plugin 
 ```sh
 git ls-remote https://github.com/dryadsoft/openrig-dashboard.git refs/heads/main
 ```
+
+### 기존 자동화 연결
+
+GitHub 설치본에서 기존 자동화를 한 번 연결하면 이후에는 Herdr 플러그인 업데이트로 복구·휴면·호출 코드를 함께 관리합니다. 새 장비의 서비스나 계정을 생성하지 않습니다. 아래 명령은 jq와 Git을 사용합니다. 첫 실행에서 대상 경로를 확인하고 기존 자동화를 전환하려는 경우에만 마지막 줄을 실행하세요.
+
+- macOS는 기존 launchd가 호출하는 on-demand/manager.py와 복구 진입점 recover를 연결합니다. Mac 전용 인증 데몬 시작 파일, 상태 기록, 스냅샷과 30초 주기는 유지합니다.
+- Linux는 기존 systemd와 rig-flow가 사용하는 ops/idle.py 및 idle-bridge를 연결합니다. 기존 1분 타이머, 팀 정책, 보호 대상, 인증, 작업 기록은 장비에 남습니다. 기존 ops 모듈과 서비스가 필요합니다.
+
+```sh
+root=$(jq -er '.[] | select(.plugin_id=="local.openrig" and .enabled==true) | .plugin_root' "$HOME/.config/herdr/plugins.json")
+python3 "$root/service_setup.py"
+python3 "$root/service_setup.py" --apply
+```
+
+서비스는 실행할 때 활성화된 GitHub 설치 경로와 커밋, Python 파일을 검증합니다. 검증이 실패하면 좌석을 변경하지 않습니다. 플러그인을 비활성화하거나 제거하기 전에 위 명령에서 출력한 백업 경로를 사용해 `python3 "$root/service_setup.py" --rollback BACKUP`으로 원래 진입점을 복원하세요. 확인은 Mac에서 `python3 ~/.local/share/openrig/on-demand/manager.py inspect`, Linux에서 `rig-idle inspect`로 합니다.
 
 ### 로컬 설치 및 제거
 
