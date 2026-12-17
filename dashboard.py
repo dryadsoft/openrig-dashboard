@@ -884,7 +884,7 @@ def management_panel(win,dedicated=False):
         c.flushinp()
         return ask(win,title,'\n'.join(lines))
 
-    advanced=False
+    section=''
     selected=follow=""
     offset=0
     result=[]
@@ -912,12 +912,12 @@ def management_panel(win,dedicated=False):
                     held_count = '조회 실패'
                 refresh=False
                 next_check=time.monotonic()+15
-            labels=mg.menu(data,report,held_count,advanced,follow)
+            labels=mg.menu(data,report,held_count,section,follow)
             idx=next((i for i,pair in enumerate(labels) if pair[0]==selected),0)
             selected=labels[idx][0]
             h,w=win.getmaxyx()
             win.erase()
-            put(win,0,1,'OPENRIG   /   '+('macOS' if sys.platform=='darwin' else 'Linux')+('   /   기타 관리' if advanced else '   /   복구·업데이트'),1,True)
+            put(win,0,1,'OPENRIG   /   '+('macOS' if sys.platform=='darwin' else 'Linux')+'   /   '+mg.SECTIONS.get(section,'복구·업데이트'),1,True)
             if w>=52: put(win,0,w-10,sampled,3)
             for i,line in enumerate(mg.header(data)+report.summary):
                 warning = (i==2 and not data[3]) or (i==3 and (report.pending or report.unknown))
@@ -932,9 +932,9 @@ def management_panel(win,dedicated=False):
             for i,line in enumerate(lines[offset:offset+size]):
                 put(win,start+i,1,line,3 if i else 2,i==0)
             hint='↑↓ 선택  Enter 실행  R 갱신'
-            if not advanced and held_count=='0건' and len(lines)<=size: hint+='  B 보류'
+            if not section and held_count=='0건' and len(lines)<=size: hint+='  B 보류'
             if len(lines)>size: hint+='  PgDn'
-            hint+=('  Esc 목록' if result or advanced else '  X 닫기' if dedicated else '  Esc 뒤로')
+            hint+=('  Esc 목록' if result or section else '  X 닫기' if dedicated else '  Esc 뒤로')
             put(win,h-1,1,hint,1)
             win.refresh()
             win.timeout(1000)
@@ -945,8 +945,8 @@ def management_panel(win,dedicated=False):
                 if result:
                     result,offset,follow,selected=[],0,'',''
                     continue
-                if advanced:
-                    advanced,selected=False,''
+                if section:
+                    section,selected='',section
                     continue
                 if dedicated and key=='\x1b':
                     continue
@@ -969,8 +969,12 @@ def management_panel(win,dedicated=False):
             elif key not in ('b','\n','\r',c.KEY_ENTER): continue
             action,title=('blocked','보류 항목') if key=='b' else labels[idx]
             result,offset,selected,follow=[],0,'',''
-            if action in ('more','back'):
-                advanced=action=='more'
+            if action in mg.SECTIONS:
+                section=action
+                refresh=action=='updates'
+                continue
+            if action=='back':
+                section,selected='',section
                 continue
             try:
                 if action in ('guide','resume'):
@@ -1017,6 +1021,8 @@ def management_panel(win,dedicated=False):
                     elif confirm(title,result+['npm 전역 설치를 변경합니다. 실행 중인 데몬은 중지하지 않습니다.']):
                         progress('OpenRig CLI 업데이트 준비 중')
                         result=mg.upgrade_rig(pair)
+                elif action=='refresh':
+                    selected='refresh'
                 elif action in ('update','apply','rollback'):
                     if confirm(title,mg.confirm(action,data)):
                         result=mg.execute(action,data,fleet.output,progress,cancel)
@@ -1034,7 +1040,8 @@ def management_panel(win,dedicated=False):
                 refresh=True
             finally:
                 if follow:
-                    advanced=False
+                    section=''
+                    selected=follow if follow in ('blocked','sessions') else ''
                 c.flushinp()
     finally:
         try: c.mousemask(0)

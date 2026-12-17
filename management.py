@@ -51,27 +51,52 @@ def header(data):
             '데몬  전용 경로 사용 중' if pinned else '데몬  전용 경로 미적용 · 재시작 필요']
 
 
-def menu(data, report, held, advanced=False, follow=''):
-    if advanced:
-        return [('back','돌아가기')] + actions(data, report)
-    target = data[1] if newer(*data[:2]) else data[0]
-    label = '한 번에 복구·업데이트' if target and (target != data[0] or report.pending or not data[3]) else '한 번에 점검·복구'
+SECTIONS = {'updates':'업데이트 관리', 'people':'세션 및 보류 관리', 'more':'고급 설정'}
+
+
+def update_status(data, report):
+    active, installed, _, pinned = data
+    if newer(active, installed):
+        return (active or '미설정')+' → '+installed
+    if not installed:
+        return '설치 버전 미확인'
+    if not pinned:
+        return '데몬 재시작 필요'
+    if report.pending:
+        return f'미적용 {report.pending}개'
+    if report.unknown:
+        return f'미확인 {report.unknown}개'
+    return '설치 기준 최신 ✓' if active == installed else '전용 버전이 높음'
+
+
+def menu(data, report, held, section='', follow=''):
+    if section == 'updates':
+        return actions(data, report) + [('back','돌아가기')]
+    if section == 'people':
+        return [('sessions','세션 종료·정리'), ('blocked','보류 항목 관리  '+held+'  [B]'),
+                ('back','돌아가기')]
+    if section == 'more':
+        labels = [('continuity','재부팅 전 대화 점검'), ('recover','복구만 실행')]
+        if sys.platform=='darwin' and (localrig.CONFIG/'recover').exists():
+            labels.append(('show','실행 중인 에이전트 표시'))
+        return labels + [('back','돌아가기')]
+    primary = ('guide','점검 및 자동 복구')
     if follow == 'retry':
-        label = '다시 점검하고 남은 작업 진행'
-    options = [('guide', label), ('sessions','다음  세션 상태 확인' if follow=='sessions' else '세션 종료·정리'), ('more','기타 관리')]
-    if held != '0건' or follow == 'blocked':
-        options.insert(1, ('blocked','보류 항목  '+held+'  [B]'))
-    if follow == 'restart' and data[0]:
-        options.insert(0, ('resume','다음  데몬 재시작 후 좌석 적용'))
-    if follow in ('blocked','sessions'):
-        options.sort(key=lambda pair: pair[0]!=follow)
-    return options
+        primary = ('guide','다시 점검하고 남은 작업 진행')
+    elif follow == 'restart' and data[0]:
+        primary = ('resume','다음  데몬 재시작 후 좌석 적용')
+    people = ('people', SECTIONS['people']+'  · 보류 '+held)
+    if follow == 'blocked':
+        people = ('blocked','다음  보류 항목 처리  '+held+'  [B]')
+    elif follow == 'sessions':
+        people = ('sessions','다음  세션 상태 확인')
+    return [primary, ('updates',SECTIONS['updates']+'  · '+update_status(data, report)),
+            people, ('more',SECTIONS['more'])]
 
 
 def actions(data, report=None):
     active, installed, previous, pinned = data
-    labels = [('continuity','재부팅 전 대화 점검'), ('recover','복구만 실행'),
-              ('blocked','보류 항목 관리  [B]')]
+    labels = []
     if newer(active,installed):
         labels.append(('update','Codex 업데이트  →  '+installed))
     if active and report and (report.pending or report.unknown):
@@ -82,8 +107,7 @@ def actions(data, report=None):
         labels.append(('restart','데몬 재시작 및 좌석 복구'))
     elif active and report and report.pending and sys.platform=='darwin':
         labels.append(('restart','데몬 재시작 · 홈 경로 반영'))
-    if sys.platform=='darwin' and (localrig.CONFIG/'recover').exists():
-        labels.append(('show','실행 중인 에이전트 표시'))
+    labels.append(('refresh','Codex 버전 및 좌석 새로고침'))
     labels.append(('rig','OpenRig CLI 업데이트 확인'))
     if previous:
         labels.append(('rollback','이전 버전으로 복원  →  '+previous))

@@ -241,10 +241,29 @@ class GuidedRecovery(unittest.TestCase):
 
     def test_main_screen_and_followup(self):
         self.assertEqual(list(dict(mg.menu(self.data, self.clean, '0건'))),
-                         ['guide', 'sessions', 'more'])
+                         ['guide', 'updates', 'people', 'more'])
         for reason, action in [('blocked','blocked'), ('sessions','sessions'),
                                ('restart','resume'), ('retry','guide')]:
-            self.assertEqual(mg.menu(self.data, self.pending, '1건', follow=reason)[0][0], action)
+            options = mg.menu(self.data, self.pending, '1건', follow=reason)
+            self.assertEqual(options[1][0], 'updates')
+            self.assertIn(action, dict(options))
+
+    def test_update_status(self):
+        self.assertIn('설치 기준 최신', mg.update_status(self.data,self.clean))
+        self.assertIn('미적용 1개', mg.update_status(self.data,self.pending))
+        self.assertIn('미확인', mg.update_status(('1.0.0',None,None,True),self.clean))
+        self.assertIn('재시작', mg.update_status(self.data[:3]+(False,),self.clean))
+        self.assertIn('미확인 1개', mg.update_status(self.data,mg.Report([],[],unknown=1)))
+        upgrade = ('0.178.0','0.179.0',None,True)
+        self.assertEqual('0.178.0 → 0.179.0', mg.update_status(upgrade,self.clean))
+        self.assertEqual('update', mg.menu(upgrade,self.clean,'0건','updates')[0][0])
+
+    def test_sections_keep_actions_accessible(self):
+        def keys(section):
+            return dict(mg.menu(self.data,self.clean,'0건',section))
+        self.assertTrue({'refresh','rig','back'} <= keys('updates').keys())
+        self.assertTrue({'sessions','blocked'} <= keys('people').keys())
+        self.assertTrue({'continuity','recover'} <= keys('more').keys())
 
     def test_clean_run_only_recovers_and_checks(self):
         self.assertEqual(self.run_flow()[1], '')
