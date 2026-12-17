@@ -103,12 +103,14 @@ class Fleet(unittest.TestCase):
         import dashboard as d
         win=d.DashboardWindow(Mock())
         win.screen.getmaxyx.return_value=(24,48)
-        win.screen.get_wch.side_effect=['\t','\t','\n','n','x']
+        win.screen.get_wch.side_effect=['\n','n','x']
         with patch.object(d,'c'),patch.object(d,'put'),patch.object(mg,'execute') as execute, \
-             patch.object(mg,'actions',return_value=[('recover','복구'),('refresh','조회'),('update','업데이트')]), \
+             patch.object(mg.localrig,'blocked_items',return_value=[]), patch.object(mg.localrig,'local_only'), \
+             patch.object(mg.recovery,'recover') as recover, \
              patch.object(mg,'info',return_value=('1.0.0','1.0.1',None,False)), \
              patch.object(mg,'seats',return_value=mg.Report([],[])):
             d.management_panel(win)
+        recover.assert_not_called()
         execute.assert_not_called()
 
     def test_cli_upgrade_blocked_with_daemon(self):
@@ -216,3 +218,106 @@ class ResumeSafety(unittest.TestCase):
             reason=f.plan_refusal(f.output,f.restart_command('dev-lead@demo'))
             self.assertIn('쓰기 허용 경로',reason)
             self.assertIn('--plan',f.subprocess.run.call_args.args[0])
+
+
+class GuidedRecovery(unittest.TestCase):
+    def setUp(self):
+        self.data = ('1.0.0', '1.0.0', None, True)
+        self.clean = mg.Report(['일치'], [])
+        self.pending = mg.Report(['미적용'], [], pending=1)
+        for obj, key, value in (
+                (mg.localrig, 'local_only', None), (mg, 'info', self.data),
+                (mg, 'execute', ['적용']), (mg, 'seats', self.clean),
+                (mg.recovery, 'recover', ['복구']), (mg.recovery, 'restart_stamp', {}),
+                (mg.recovery, 'restart', ['재시작']),
+                (mg.recovery, 'continuity_report', ['연결 확인'])):
+            stub = patch.object(obj, key, return_value=value)
+            setattr(self, key, stub.start())
+            self.addCleanup(stub.stop)
+        self.approve = Mock(return_value=True)
+
+    def run_flow(self):
+        return mg.guided(self.data, Mock(), Mock(), Mock(return_value=False), self.approve)
+
+    def test_main_screen_and_followup(self):
+        self.assertEqual(list(dict(mg.menu(self.data, self.clean, '0건'))),
+                         ['guide', 'sessions', 'more'])
+        for reason, action in [('blocked','blocked'), ('sessions','sessions'),
+                               ('restart','resume'), ('retry','guide')]:
+            self.assertEqual(mg.menu(self.data, self.pending, '1건', follow=reason)[0][0], action)
+
+    def test_clean_run_only_recovers_and_checks(self):
+        self.assertEqual(self.run_flow()[1], '')
+        self.recover.assert_called_once()
+        self.continuity_report.assert_called_once()
+        self.execute.assert_not_called()
+        self.restart.assert_not_called()
+
+    def test_upgrade_once_without_second_apply(self):
+        self.data = ('1.0.0', '1.1.0', None, True)
+        self.info.side_effect = [self.data, self.data, ('1.1.0','1.1.0','1.0.0',True)]
+        self.run_flow()
+        self.assertEqual(self.execute.call_count, 1)
+        self.assertEqual(self.execute.call_args.args[0], 'update')
+        self.assertEqual(self.approve.call_count, 1)
+
+    def test_changed_target_stops_before_recovery(self):
+        self.info.return_value = ('1.2.0', '1.2.0', None, True)
+        with self.assertRaises(mg.localrig.Notice):
+            self.run_flow()
+        self.recover.assert_not_called()
+        self.execute.assert_not_called()
+
+    def test_offline_daemon_recovers_pin_without_restart(self):
+        self.data = self.data[:3]+(False,)
+        self.info.side_effect = [self.data, self.info.return_value, self.info.return_value]
+        self.run_flow()
+        self.restart.assert_not_called()
+
+    def test_decline_interruption(self):
+        self.data = self.info.return_value = self.data[:3]+(False,)
+        self.approve.side_effect = [True, False]
+        self.assertEqual(self.run_flow()[1], 'restart')
+        self.restart.assert_not_called()
+        self.execute.assert_not_called()
+
+    def test_restart_and_apply_pending_only(self):
+        self.data = self.data[:3]+(False,)
+        self.info.side_effect = [self.data]*4+[self.info.return_value]
+        self.seats.side_effect = [self.pending, self.clean]
+        self.run_flow()
+        self.assertEqual(self.approve.call_count, 2)
+        self.restart.assert_called_once()
+        self.assertEqual(self.execute.call_args.args[0], 'apply')
+
+    def test_blocked_queue_cannot_restart(self):
+        self.data = self.info.return_value = self.data[:3]+(False,)
+        self.restart_stamp.side_effect = mg.localrig.Notice('작업 보류')
+        with self.assertRaises(mg.localrig.Notice):
+            self.run_flow()
+        self.restart.assert_not_called()
+        self.execute.assert_not_called()
+
+    def test_missing_binding_suggests_review_only(self):
+        def check(progress, issues):
+            issues.append('대화 연결 미확인')
+            return ['확인 필요']
+        self.continuity_report.side_effect = check
+        with patch.object(mg.recovery, 'end_session') as end:
+            self.assertEqual(self.run_flow()[1], 'sessions')
+            end.assert_not_called()
+
+    def test_busy_seat_no_loop(self):
+        self.seats.return_value = self.pending
+        with patch.object(mg,'diagnose',return_value=['작업 중']) as diagnose:
+            self.assertEqual(self.run_flow()[1], 'retry')
+            diagnose.assert_called_once()
+        self.execute.assert_called_once()
+        self.restart.assert_not_called()
+
+    def test_drift_and_held_work_route_to_different_actions(self):
+        with patch.object(mg.sys,'platform','darwin'):
+            self.assertEqual(mg.next_step(self.data,['CODEX_HOME 불일치']), 'restart')
+            self.assertEqual(mg.next_step(self.data,['CODEX_HOME 불일치'],False), 'retry')
+        with patch.object(mg.localrig,'blocked_items',return_value=[{}]):
+            self.assertEqual(mg.next_step(self.data,['진행·보류 작업 확인 필요']), 'blocked')

@@ -5,6 +5,7 @@ import localrig
 import sys
 import fleet_codex as fleet
 import versions
+import recovery
 
 SOURCE = "npm" if versions.TARGET==versions.LINUX else "Homebrew"
 
@@ -50,12 +51,27 @@ def header(data):
             '데몬  전용 경로 사용 중' if pinned else '데몬  전용 경로 미적용 · 재시작 필요']
 
 
-def actions(data, report=None, held_count=''):
+def menu(data, report, held, advanced=False, follow=''):
+    if advanced:
+        return [('back','돌아가기')] + actions(data, report)
+    target = data[1] if newer(*data[:2]) else data[0]
+    label = '한 번에 복구·업데이트' if target and (target != data[0] or report.pending or not data[3]) else '한 번에 점검·복구'
+    if follow == 'retry':
+        label = '다시 점검하고 남은 작업 진행'
+    options = [('guide', label), ('sessions','다음  세션 상태 확인' if follow=='sessions' else '세션 종료·정리'), ('more','기타 관리')]
+    if held != '0건' or follow == 'blocked':
+        options.insert(1, ('blocked','보류 항목  '+held+'  [B]'))
+    if follow == 'restart' and data[0]:
+        options.insert(0, ('resume','다음  데몬 재시작 후 좌석 적용'))
+    if follow in ('blocked','sessions'):
+        options.sort(key=lambda pair: pair[0]!=follow)
+    return options
+
+
+def actions(data, report=None):
     active, installed, previous, pinned = data
-    labels = [('recover','OpenRig 복구'), ('refresh','버전 및 좌석 새로고침')]
-    labels.append(('continuity','재부팅 전 대화 점검'))
-    labels.append(('sessions','세션 종료·정리'))
-    labels.append(('blocked', '보류 항목 관리  '+held_count+'  [B]'))
+    labels = [('continuity','재부팅 전 대화 점검'), ('recover','복구만 실행'),
+              ('blocked','보류 항목 관리  [B]')]
     if newer(active,installed):
         labels.append(('update','Codex 업데이트  →  '+installed))
     if active and report and (report.pending or report.unknown):
@@ -167,7 +183,7 @@ def diagnose(data, output, progress):
     return lines
 
 
-def confirm(action,data):
+def confirm(action,data, guided_run=False):
     current, installed, previous, pinned = data
     target = {'update':installed,'rollback':previous,'apply':current}[action]
     lines = ['대상  Kernel 및 일반 Codex 좌석',
@@ -175,8 +191,8 @@ def confirm(action,data):
     if target=='0.178.0' and versions.TARGET!=versions.LINUX:
         lines += ['주의  이 버전에서 Build·QA 복구 실패 이력 있음',
                   '오류  Cannot confirm --add-dir']
-    if pinned:
-        lines.append('유휴 좌석만 재시작합니다. 작업 중인 좌석은 보류합니다.')
+    if pinned or guided_run:
+        lines.append('버전이 다른 유휴 좌석만 재시작합니다. 작업 중인 좌석은 보류합니다.')
     else:
         lines.append('전용 버전만 변경합니다. 실행 중인 좌석은 유지합니다.')
     return lines
@@ -209,6 +225,73 @@ def execute(action,data,output,progress,cancel):
         return [f'전용 버전  {target} · 좌석 적용 중단',str(exc)[:120] or '취소됨', '새로고침으로 좌석 상태를 확인하세요.']
     pending = any(any(word in line for word in ('보류','중단','다음 실행')) for line in report)
     return [f'전용 버전  {target}', '일부 좌석 적용 대기' if pending else '좌석 적용 완료']+report
+
+
+def guided(data, output, progress, cancel, approve, restart_first=False):
+    """One local run. A daemon interruption always needs its own consent."""
+    localrig.local_only()
+    active, installed = data[:2]
+    upgrade = not restart_first and newer(active, installed)
+    target = installed if upgrade else active
+    log = []
+    if not restart_first:
+        plan = ['이 장비의 Kernel과 Lead를 복구하고 대화 연결을 확인합니다.']
+        if target:
+            plan += confirm('update' if upgrade else 'apply', data, guided_run=True)
+        plan.append('데몬 재시작은 필요할 때 따로 묻습니다.')
+        if not approve('점검·복구 시작', plan):
+            return [], ''
+        if info() != data:
+            raise localrig.Notice('버전 또는 데몬 상태 변경 · 다시 확인하세요.')
+        log = recovery.recover(progress, cancel)
+        current = info()
+        if current[:3] != data[:3]:
+            return ['버전 변경 감지 · 적용 중단'] + log, 'retry'
+        if upgrade:
+            log = execute('update', current, output, progress, cancel) + log
+    current = info()
+    if current[0] != target or (restart_first and current != data):
+        return ['적용 목표 변경 · 다시 확인하세요.'] + log, 'retry'
+    restart = restart_first or (target and not current[3])
+    if restart:
+        progress('데몬 재시작 전 작업·입력 상태 확인 중')
+        summary = []
+        recovery.restart_stamp(cancel, summary)
+        if not approve('데몬 재시작 및 좌석 적용', summary + [
+                '이 장비의 연결이 잠시 끊깁니다.',
+                '복구 후 유휴 좌석에 Codex '+target+'을 적용합니다.']):
+            return ['데몬 재시작 취소 · 좌석 적용 대기'] + log, 'restart'
+        if info() != current:
+            raise localrig.Notice('버전 또는 데몬 상태 변경 · 다시 확인하세요.')
+        log = recovery.restart(progress, cancel)
+        current = info()
+        if current[0] != target or not current[3]:
+            return ['데몬 전용 경로 또는 버전 확인 필요'] + log, 'retry'
+    if target and (restart or not upgrade):
+        report = seats(output, target)
+        if report.pending:
+            log = execute('apply', current, output, progress, cancel) + log
+    progress('실행 버전과 저장 대화 확인 중')
+    report = seats(output, target)
+    issues = []
+    checks = recovery.continuity_report(progress, issues)
+    if issues:
+        return [checks[0]] + issues + log, 'sessions'
+    if report.pending or report.unknown:
+        details = diagnose(current, output, progress) if target else report.lines
+        follow = next_step(current, details, allow_restart=not restart)
+        return [report.summary[0], checks[0]] + details + log, follow
+    return [checks[0]] + log, ''
+
+
+def next_step(data, details, allow_restart=True):
+    # This hint only changes focus. Each action still runs its own checks.
+    if any('보류 작업' in line for line in details) and localrig.blocked_items():
+        return 'blocked'
+    drift = sys.platform=='darwin' and any('CODEX_HOME' in line for line in details)
+    if allow_restart and data[0] and (not data[3] or drift):
+        return 'restart'
+    return 'retry'
 
 
 def rig_versions():

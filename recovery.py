@@ -369,10 +369,10 @@ def restart(progress, cancel):
     else:
         raise localrig.Notice('재시작 후 데몬 응답을 확인할 수 없습니다')
     lines = recover(progress, cancel, reconcile_workers=False)
-    return ['데몬 재시작 완료'] + lines + ['실행 중인 좌석의 Codex 버전은 좌석 적용 메뉴에서 확인하세요']
+    return ['데몬 재시작 완료'] + lines
 
 
-def continuity_report(progress):
+def continuity_report(progress, issues=None):
     """Read-only. A running pane alone does not establish a durable resume binding."""
     localrig.local_only()
     results = []
@@ -400,6 +400,8 @@ def continuity_report(progress):
                 reason = ''
         except (OSError, ValueError, subprocess.SubprocessError, localrig.Notice):
             reason = '좌석 조회 실패'
+        if reason and issues is not None:
+            issues.append(name+' · '+reason)
         failed += bool(reason)
         results.append(name+' · '+(reason or '대화 ID 일치'))
     return [f'대화 연결 {checked-failed}/{checked} · 확인 필요 {failed} · 중지 {skipped}',

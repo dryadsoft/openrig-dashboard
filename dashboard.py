@@ -884,7 +884,9 @@ def management_panel(win,dedicated=False):
         c.flushinp()
         return ask(win,title,'\n'.join(lines))
 
-    idx=offset=0
+    advanced=False
+    selected=follow=""
+    offset=0
     result=[]
     refresh=True
     next_check=0
@@ -910,11 +912,12 @@ def management_panel(win,dedicated=False):
                     held_count = '조회 실패'
                 refresh=False
                 next_check=time.monotonic()+15
-            labels=mg.actions(data,report,held_count)
-            idx=min(idx,len(labels)-1)
+            labels=mg.menu(data,report,held_count,advanced,follow)
+            idx=next((i for i,pair in enumerate(labels) if pair[0]==selected),0)
+            selected=labels[idx][0]
             h,w=win.getmaxyx()
             win.erase()
-            put(win,0,1,'OPENRIG   /   '+('macOS' if sys.platform=='darwin' else 'Linux')+'   /   복구·업데이트',1,True)
+            put(win,0,1,'OPENRIG   /   '+('macOS' if sys.platform=='darwin' else 'Linux')+('   /   기타 관리' if advanced else '   /   복구·업데이트'),1,True)
             if w>=52: put(win,0,w-10,sampled,3)
             for i,line in enumerate(mg.header(data)+report.summary):
                 warning = (i==2 and not data[3]) or (i==3 and (report.pending or report.unknown))
@@ -929,8 +932,9 @@ def management_panel(win,dedicated=False):
             for i,line in enumerate(lines[offset:offset+size]):
                 put(win,start+i,1,line,3 if i else 2,i==0)
             hint='↑↓ 선택  Enter 실행  R 갱신'
+            if not advanced and held_count=='0건' and len(lines)<=size: hint+='  B 보류'
             if len(lines)>size: hint+='  PgDn'
-            hint+=('  Esc 목록' if result else '  X 닫기' if dedicated else '  Esc 뒤로')
+            hint+=('  Esc 목록' if result or advanced else '  X 닫기' if dedicated else '  Esc 뒤로')
             put(win,h-1,1,hint,1)
             win.refresh()
             win.timeout(1000)
@@ -938,8 +942,13 @@ def management_panel(win,dedicated=False):
             except c.error: continue
             if isinstance(key,str): key=key.lower()
             if key in ('x','\x1b','\x03'):
-                if result or (dedicated and key=='\x1b'):
-                    result,offset=[],0
+                if result:
+                    result,offset,follow,selected=[],0,'',''
+                    continue
+                if advanced:
+                    advanced,selected=False,''
+                    continue
+                if dedicated and key=='\x1b':
                     continue
                 return
             if key in (c.KEY_NPAGE,c.KEY_PPAGE):
@@ -947,34 +956,42 @@ def management_panel(win,dedicated=False):
                 continue
             if key in (c.KEY_DOWN,c.KEY_UP,'\t'):
                 idx=(idx+(-1 if key==c.KEY_UP else 1))%len(labels)
+                selected=labels[idx][0]
                 continue
-            if key=='b':
-                idx=next(i for i,(action,_) in enumerate(labels) if action=='blocked')
-                key='\n'
             if key==c.KEY_MOUSE:
                 try: _,x,y,_,state=c.getmouse()
                 except c.error: continue
                 if not (state and top<=y<top+len(labels) and x>0): continue
                 idx=y-top
             elif key=='r':
-                result,offset,refresh=[],0,True
+                result,offset,refresh,follow,selected=[],0,True,'',''
                 continue
-            elif key not in ('\n','\r',c.KEY_ENTER): continue
-            action,title=labels[idx]
-            result,offset=[],0
+            elif key not in ('b','\n','\r',c.KEY_ENTER): continue
+            action,title=('blocked','보류 항목') if key=='b' else labels[idx]
+            result,offset,selected,follow=[],0,'',''
+            if action in ('more','back'):
+                advanced=action=='more'
+                continue
             try:
-                if action=='blocked':
+                if action in ('guide','resume'):
+                    result,follow=mg.guided(data,fleet.output,progress,cancel,confirm,action=='resume')
+                elif action=='blocked':
                     blocked_panel(win)
+                    follow='retry'
                 elif action=='recover':
                     if confirm(title,['이 장비의 데몬과 Kernel, Lead를 복구합니다.',
                                       '실행 중인 좌석은 유지합니다.']):
                         result=recovery.recover(progress,cancel)
                 elif action=='sessions':
                     session_panel(win)
+                    follow='retry'
                 elif action=='continuity':
-                    result=recovery.continuity_report(progress)
+                    issues=[]
+                    result=recovery.continuity_report(progress,issues)
+                    if issues: follow='sessions'
                 elif action=='diagnose':
                     result=mg.diagnose(data,fleet.output,progress)
+                    follow=mg.next_step(data,result)
                 elif action=='restart':
                     progress('재시작 가능 여부 확인 중 · 변경 없음')
                     summary=[]
@@ -984,6 +1001,7 @@ def management_panel(win,dedicated=False):
                                       '기존 좌석은 이전 버전으로 남을 수 있습니다.',
                                       '복구 후 미적용 좌석을 별도로 업데이트하세요.']):
                         result=recovery.restart(progress,cancel)
+                        follow='retry'
                 elif action=='show':
                     policy.local_only()
                     hook=recovery.adapter_path()
@@ -999,7 +1017,7 @@ def management_panel(win,dedicated=False):
                     elif confirm(title,result+['npm 전역 설치를 변경합니다. 실행 중인 데몬은 중지하지 않습니다.']):
                         progress('OpenRig CLI 업데이트 준비 중')
                         result=mg.upgrade_rig(pair)
-                elif action!='refresh':
+                elif action in ('update','apply','rollback'):
                     if confirm(title,mg.confirm(action,data)):
                         result=mg.execute(action,data,fleet.output,progress,cancel)
                 refresh=True
@@ -1007,10 +1025,16 @@ def management_panel(win,dedicated=False):
                 reason=str(exc) if isinstance(exc,(Notice,RuntimeError,ValueError)) else type(exc).__name__
                 label='데몬 재시작 보류' if action=='restart' and isinstance(exc,Notice) else '처리 결과 확인 필요'
                 result=[label,reason[:240]]
-                if label=='데몬 재시작 보류' and '작업 보류' in reason:
-                    result.append('B  보류 항목 확인·처리')
+                if '작업 보류' in reason or '보류된 작업' in reason:
+                    follow='blocked'
+                elif '대화' in reason or '프로세스' in reason:
+                    follow='sessions'
+                else:
+                    follow='retry'
                 refresh=True
             finally:
+                if follow:
+                    advanced=False
                 c.flushinp()
     finally:
         try: c.mousemask(0)
