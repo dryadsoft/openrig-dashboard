@@ -259,6 +259,10 @@ def execute(action,data,output,progress,cancel):
     if action=='update':
         progress(f'1/3  {target} 패키지 준비 및 무결성 확인 중')
         versions.stage(versions.ROOT,target)
+    if action=='apply' and pinned:
+        cancel()
+        progress(f'전용 버전 {target} 실행 파일 확인 중')
+        versions.verify_staged(versions.ROOT,target)
     if action!='apply':
         cancel()
         progress(f'2/3  전용 버전을 {target}으로 변경 중' if action=='update' else '이전 버전 복원 중')

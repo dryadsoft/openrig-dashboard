@@ -67,6 +67,17 @@ class Fleet(unittest.TestCase):
             self.assertIn('대기',result[1])
             self.assertEqual([x.args[0][:3] for x in progress.call_args_list],['1/3','2/3','3/3'])
 
+    @patch.object(mg.localrig, "local_only")
+    def test_mac_apply_stops_before_migration_on_blocked_helper(self, local):
+        data = ("0.178.0", "0.178.0", "0.177.4", True)
+        with patch.object(mg, "info", return_value=data), \
+                patch.object(mg.versions, "TARGET", "aarch64-apple-darwin"), \
+                patch.object(mg.versions, "verify_staged", side_effect=ValueError("blocked")), \
+                patch.object(f, "migrate") as migrate:
+            with self.assertRaisesRegex(ValueError, "blocked"):
+                mg.execute("apply", data, None, Mock(), Mock())
+            migrate.assert_not_called()
+
     @patch.object(mg.localrig,'local_only')
     def test_no_change_if_candidate_changed(self,local):
         with patch.object(mg,'info',return_value=('1.0.0','1.0.2',None,True)),patch.object(f.v,'stage') as stage:

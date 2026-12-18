@@ -4,7 +4,7 @@
 
 # OpenRig Dashboard
 
-**Linux & macOS** · Herdr TUI · v2.11.1
+**Linux & macOS** · Herdr TUI · v2.11.2
 
 The dashboard counts non-Kernel team seats. Recovery counts Codex seats including Kernel. Both show 휴면 for registered sleepers, 수동 중지 for manual stops, 오프라인 for disconnected seats and 확인 필요 for uncertain registrations. The Linux idle-bridge status action reads registrations without waking seats.
 
@@ -57,7 +57,7 @@ The target is the selected Codex release on this host. Each group shows matching
 Diagnostics only request restart plans. If the daemon lacks the dedicated path, review the connection interruption before confirming a daemon restart and seat recovery. Work and session checks must pass first. Use the pending-seat update action for remaining older processes once the daemon uses the dedicated path. A `settings_drift` refusal requires reviewing launch settings. No forced migration is attempted.
 
 - Recovery checks the local Kernel and team Leads. On Linux it uses the existing user services `openrig-daemon.service` and `rig-leads.service` when available. Individual restores check the snapshot and effects on other seats. Running and intentionally stopped seats stay untouched.
-- Codex updates compare the selected version against Homebrew on macOS or global npm on Linux x86_64. The update appears only for a newer installed version. macOS copies the signed package. Linux downloads the matching official npm archive and checks SHA-512. Staged releases can be reused offline. Integrity checks do not establish seat compatibility.
+- Codex updates compare the selected version against Homebrew on macOS or global npm on Linux x86_64. The update appears only for a newer installed version. On macOS, staging prefers the matching Codex cache and falls back to Homebrew when absent. macOS verifies signatures. Linux checks the matching official npm archive against its SHA-512 digest. Before switching, both platforms run Codex and its helpers individually. A failure or a 10-second timeout per executable leaves the current selection unchanged. Staged releases can be reused offline. Integrity checks do not establish seat compatibility.
 - Stage the initial release with `python3 versions.py stage` and select it with `python3 versions.py activate VERSION`. Prepend `$HOME/.local/share/openrig-codex/bin` to the daemon launch PATH only, preserving credentials and existing paths. Until the daemon uses this path, version changes only update the selection.
 - With the dedicated path active, eligible idle Codex seats in the Kernel and teams restart individually on their own conversations. Stopped seats pick up the release at next launch. Busy or unverified seats are deferred. The previous release can be restored when available. Unknown running versions are marked as unverified.
 - The separate OpenRig CLI update check queries npm. Installation requires confirmation, a matching global npm installation and no existing daemon record. Update the Herdr plugin separately with the GitHub command below.

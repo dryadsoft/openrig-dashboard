@@ -81,6 +81,66 @@ class VersionManagementTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "integrity mismatch"):
             versions.switch(self.root, "0.179.0")
 
+    @patch.object(versions, "TARGET", "aarch64-apple-darwin")
+    def test_mac_prefers_matching_cache_and_falls_back_to_brew(self):
+        cache = self.root / "cache"
+        brew = self.root / "cask"
+        with patch.object(versions, "CACHE", cache), patch.object(versions, "CASK", brew):
+            for directory in (brew / "0.178.0", cache / f"0.178.0-{versions.TARGET}"):
+                directory.mkdir(parents=True)
+                (directory / "codex-package.json").write_text("{}")
+                self.assertEqual(versions.source_for("0.178.0"), ("0.178.0", directory))
+
+    @patch.object(versions, "TARGET", "aarch64-apple-darwin")
+    def test_mac_helper_timeout_preserves_selection(self):
+        package = self.root / "releases/0.178.0"
+        metadata = dict(version="0.178.0", layoutVersion=1, target=versions.TARGET,
+                        variant="codex", entrypoint="bin/codex", pathDir="codex-path",
+                        resourcesDir="codex-resources", execServer="bin/codex-exec-server")
+        (package / "codex-package.json").write_text(json.dumps(metadata))
+        names = ["bin/codex", "bin/codex-code-mode-host", "codex-path/rg", metadata["execServer"]]
+        for name in names:
+            path = package / name
+            path.parent.mkdir(exist_ok=True)
+            path.touch(mode=0o755)
+        state = self.root / "state.json"
+        original = '{"active":"0.177.4","previous":null}'
+        state.write_text(original)
+        for blocked in names:
+            def run(args, **kwargs):
+                if args[0] == "/usr/bin/codesign":
+                    return subprocess.CompletedProcess(args, 0)
+                if args[0] == str(package / blocked):
+                    raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+                return subprocess.CompletedProcess(args, 0, "codex-cli 0.178.0")
+            with self.subTest(blocked=blocked), patch.object(subprocess, "run", side_effect=run):
+                with self.assertRaisesRegex(ValueError, Path(blocked).name):
+                    versions.switch(self.root, "0.178.0")
+                self.assertEqual(state.read_text(), original)
+
+    @patch.object(versions, "TARGET", versions.LINUX)
+    def test_linux_checks_helpers_after_integrity_check_without_exec_server(self):
+        package = self.root / "releases/0.178.0"
+        metadata = dict(version="0.178.0", layoutVersion=1, target=versions.LINUX,
+                        variant="codex", entrypoint="bin/codex", pathDir="codex-path",
+                        resourcesDir="codex-resources")
+        (package / "codex-package.json").write_text(json.dumps(metadata))
+        for name in ["bin/codex", "bin/codex-code-mode-host", "codex-path/rg"]:
+            path = package / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_text("#!/bin/sh\necho codex-cli 0.178.0\n")
+            path.chmod(0o755)
+        receipts = self.root / "receipts"
+        receipts.mkdir()
+        receipt = receipts / "0.178.0.json"
+        receipt.write_text(json.dumps(versions.inventory(package)))
+        versions.verify_staged(self.root, "0.178.0")
+        (package / "bin/codex-code-mode-host").write_text("#!/bin/sh\nexit 1\n")
+        receipt.write_text(json.dumps(versions.inventory(package)))
+        with self.assertRaisesRegex(ValueError, "codex-code-mode-host"):
+            versions.switch(self.root, "0.178.0")
+        self.assertIsNone(versions.status(self.root)["active"])
+
     def test_unstaged_and_invalid_versions_fail(self):
         for target in ("0.179.0", "../0.177.4", None):
             with self.subTest(target=target), self.assertRaises(ValueError):

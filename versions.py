@@ -141,7 +141,10 @@ def source_for(requested):
             raise ValueError("Homebrew Codex does not resolve into the expected Caskroom")
         requested = candidate.name
     requested = version(requested)
-    for directory in (CASK / requested, CACHE / f"{requested}-{TARGET}"):
+    # Homebrew selects the version. Its copied helpers can prompt for
+    # interactive approval on first use, long after a headless seat starts.
+    # Prefer the matching native package, subject to the same signature checks.
+    for directory in (CACHE / f"{requested}-{TARGET}", CASK / requested):
         if (directory / "codex-package.json").is_file():
             return requested, directory
     raise ValueError(f"No installed or cached package for {requested}")
@@ -205,6 +208,17 @@ def linux_package(directory, requested):
     return inventory(directory)
 
 
+def probe(executable, flag):
+    try:
+        return subprocess.check_output(
+            [str(executable), flag], stdin=subprocess.DEVNULL,
+            stderr=subprocess.STDOUT, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise ValueError(
+            f"{executable.name} 실행 확인 실패 · 실행 권한 및 설치 상태 확인 필요 ({error})"
+        ) from error
+
+
 def verify(directory, requested):
     metadata = json.loads((directory / "codex-package.json").read_text())
     expected = dict(version=requested, layoutVersion=1, target=TARGET, variant="codex",
@@ -229,7 +243,9 @@ def verify(directory, requested):
         ):
             subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "-R", "=" + REQUIREMENT,
                             str(path)], check=True)
-    reported = subprocess.check_output([str(directory / "bin/codex"), "--version"], text=True)
+    reported = probe(directory / "bin/codex", "--version")
+    for name in required[1:]:
+        probe(directory / name, "--version" if name == "codex-path/rg" else "--help")
     if reported.strip() != f"codex-cli {requested}":
         raise ValueError(f"Unexpected version output: {reported.strip()}")
 
