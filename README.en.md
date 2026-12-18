@@ -4,7 +4,7 @@
 
 # OpenRig Dashboard
 
-**Linux & macOS** · Herdr TUI · v2.15.0
+**Linux & macOS** · Herdr TUI · v2.15.1
 
 Unattended teams reuse scoped lessons after Lead review, Master approval and archival. Run `python3 team_lessons.py list` to inspect local entries. See [lesson handling](TEAMS.md#교훈-승계).
 
@@ -22,7 +22,7 @@ After reboot, **M → 고급 설정 → 복구만 실행** checks detached Codex
 
 ## AGY maintenance
 
-- With an AGY seat present, use **M → 업데이트 관리 → AGY 버전 관리 → 설치·배포 버전 확인** to compare the installed CLI with the official release. An unavailable version appears as unknown. Running seats may use a different version.
+- With an AGY seat present, use **M → 업데이트 관리 → AGY → 설치·배포 버전 확인** to compare the installed CLI with the official release. An unavailable version appears as unknown. Running seats may use a different version.
 - Finish work and put AGY to sleep before choosing **AGY 업데이트**. Review both versions and press Y to download and verify the official release, back up the old executable and replace this host's `~/.local/bin/agy`. Codex updates run separately.
 - Choose **AGY 이전 버전 복원** to restore a backup. If none exists, enter an earlier official version (`x.y.z`). Esc cancels. Recheck the installed version. AGY may update itself again on launch. When work requires it, wake with W and verify the original conversation resumes.
 - **고급 설정 → AGY 연결 점검·복구** checks live conversations and saved IDs. Intentional stops stay stopped. Only an unexpected outage with no work, held input or existing terminal can be restored after individual confirmation. Check the saved conversation again after launch. **재부팅 전 대화 점검** includes live AGY seats and skips intentional stops.
@@ -44,7 +44,7 @@ New installation? [Follow the setup walkthrough](#manual) or [give the installat
 
 ## Recovery and version management
 
-Press Enter on the first action and review the plan before confirming with Y. It recovers local seats, adopts a newer installed Codex if available, applies the selected version to eligible idle seats and checks conversation continuity. Daemon restarts need separate confirmation. Follow the highlighted next action to inspect blockers or sessions and retry. Closing work and ending sessions always require explicit decisions. **업데이트 관리** always occupies the second row. It compares the dedicated version with the locally installed Homebrew or npm version and shows the upgrade path or outstanding seat status. Open it to refresh, apply updates, check the OpenRig CLI or roll back. **세션 및 보류 관리** groups sessions and blocked work. **고급 설정** contains recovery without upgrades and conversation checks.
+Press Enter on the first action and review the plan before confirming with Y. It recovers local seats, adopts a newer installed Codex if available, applies the selected version to eligible idle seats and checks conversation continuity. Daemon restarts need separate confirmation. Follow the highlighted next action to inspect blockers or sessions and retry. Closing work and ending sessions always require explicit decisions. **업데이트 관리** always occupies the second row. It compares the dedicated version with the locally installed Homebrew or npm version and shows the upgrade path or outstanding seat status. Choose Codex → 버전 관리 for version changes or Codex → 좌석 적용 및 복구 for outstanding seat and daemon actions. Esc returns one level. **세션 및 보류 관리** groups sessions and blocked work. **고급 설정** contains recovery without upgrades and conversation checks.
 
 **세션 종료·정리** checks one local Codex seat on Enter and again after Y. It stops an idle managed seat or clears stale bindings for a dead seat. Stored conversation history is retained. A stopped seat may need an explicit rig launch. Attached terminals, work, pending input and uncertain live identities prevent closure.
 

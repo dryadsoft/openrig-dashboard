@@ -53,7 +53,8 @@ def header(data):
             '데몬  전용 경로 사용 중' if pinned else '데몬  전용 경로 미적용 · 재시작 필요']
 
 
-SECTIONS = {'agy_versions':'AGY 버전 관리', 'updates':'업데이트 관리', 'people':'세션 및 보류 관리', 'more':'고급 설정'}
+SECTIONS = {'codex':'Codex', 'codex_versions':'Codex 버전', 'codex_seats':'좌석 적용',
+            'agy_versions':'AGY 버전 관리', 'updates':'업데이트 관리', 'people':'세션 및 보류 관리', 'more':'고급 설정'}
 
 
 def update_status(data, report):
@@ -72,7 +73,19 @@ def update_status(data, report):
 
 
 def parent_menu(section):
-    return ('updates', section) if section == 'agy_versions' else ('', section)
+    if section in ('codex_versions', 'codex_seats'):
+        return 'codex', section
+    if section in ('codex', 'agy_versions'):
+        return 'updates', section
+    return '', section
+
+
+def section_title(section):
+    titles = []
+    while section:
+        titles.append(SECTIONS[section])
+        section, _ = parent_menu(section)
+    return ' / '.join(reversed(titles)) or '복구·업데이트'
 
 
 def menu(data, report, held, section='', follow=''):
@@ -80,11 +93,23 @@ def menu(data, report, held, section='', follow=''):
         return [('agy_status','설치·배포 버전 확인'), ('agy_update','AGY 업데이트'),
                 ('agy_rollback','AGY 이전 버전 복원'), ('back','돌아가기')]
     if section == 'updates':
-        labels = actions(data, report)
-        labels.append(('compat','런타임 호환성 · Codex / AGY / Claude Code'))
+        labels = [('codex', 'Codex  · '+update_status(data, report))]
         if report.agy:
-            labels.insert(1, ('agy_versions',SECTIONS['agy_versions']))
-        return labels + [('back','돌아가기')]
+            labels.append(('agy_versions', 'AGY'))
+        return labels + [('rig', 'OpenRig CLI 업데이트 확인'), ('compat', '런타임 호환성'),
+                         ('back', '돌아가기')]
+    if section in ('codex', 'codex_versions', 'codex_seats'):
+        options = actions(data, report)
+        seats = [(k, label) for k, label in options if k in ('diagnose', 'apply', 'restart')]
+        if section == 'codex':
+            labels = [('codex_versions', '버전 관리')]
+            if seats:
+                labels.append(('codex_seats', '좌석 적용 및 복구'))
+        elif section == 'codex_seats':
+            labels = seats or [('refresh', '적용할 좌석 없음 · 새로고침')]
+        else:
+            labels = [(k, label) for k, label in options if k in ('update', 'refresh', 'rollback')]
+        return labels + [('back', '돌아가기')]
     if section == 'people':
         return [('sessions','세션 종료·정리'), ('blocked','보류 항목 관리  '+held+'  [B]'),
                 ('back','돌아가기')]

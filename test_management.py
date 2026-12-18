@@ -334,14 +334,31 @@ class GuidedRecovery(unittest.TestCase):
         self.assertIn('미확인 1개', mg.update_status(self.data,mg.Report([],[],unknown=1)))
         upgrade = ('0.178.0','0.179.0',None,True)
         self.assertEqual('0.178.0 → 0.179.0', mg.update_status(upgrade,self.clean))
-        self.assertEqual('update', mg.menu(upgrade,self.clean,'0건','updates')[0][0])
+        self.assertEqual('update', mg.menu(upgrade,self.clean,'0건','codex_versions')[0][0])
 
     def test_sections_keep_actions_accessible(self):
         def keys(section):
             return dict(mg.menu(self.data,self.clean,'0건',section))
-        self.assertTrue({'refresh','rig','back'} <= keys('updates').keys())
+        self.assertEqual(list(keys('updates')), ['codex','rig','compat','back'])
+        self.assertIn('refresh', keys('codex_versions'))
         self.assertTrue({'sessions','blocked'} <= keys('people').keys())
         self.assertTrue({'continuity','recover'} <= keys('more').keys())
+
+    def test_update_navigation_and_action_coverage(self):
+        for data in [('1.0.0','2.0.0','0.9.0',True), ('1.0.0','1.0.0',None,False), self.data]:
+            for report in (self.clean,self.pending,mg.Report([],[],unknown=1,agy=2)):
+                def keys(section):
+                    return dict(mg.menu(data, report, '0건', section))
+                self.assertLessEqual(len(keys('updates')),5)
+                self.assertFalse({'restart','apply','rollback','update'} & keys('updates').keys())
+                found = set(keys('updates'))
+                for section in keys('codex'):
+                    if section!='back':
+                        self.assertEqual(mg.parent_menu(section),('codex',section))
+                        found.update(keys(section))
+                self.assertTrue(dict(mg.actions(data,report)).keys() <= found)
+        self.assertEqual(mg.parent_menu('codex'),('updates','codex'))
+        self.assertEqual(mg.section_title('codex_seats'),'업데이트 관리 / Codex / 좌석 적용')
 
     def test_clean_run_only_recovers_and_checks(self):
         self.assertEqual(self.run_flow()[1], '')

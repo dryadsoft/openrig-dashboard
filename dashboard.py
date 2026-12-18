@@ -985,20 +985,25 @@ def management_panel(win,dedicated=False):
             selected=labels[idx][0]
             h,w=win.getmaxyx()
             win.erase()
-            put(win,0,1,'OPENRIG   /   '+('macOS' if sys.platform=='darwin' else 'Linux')+'   /   '+mg.SECTIONS.get(section,'복구·업데이트'),1,True)
+            put(win,0,1,'OPENRIG   /   '+('macOS' if sys.platform=='darwin' else 'Linux')+'   /   '+mg.section_title(section),1,True)
             if w>=52: put(win,0,w-10,sampled,3)
             agy_menu = section=='agy_versions'
             header = (['AGY 좌석  '+str(report.agy)+'개', '설치 경로  ~/.local/bin/agy',
                        '작업을 마친 뒤 AGY를 휴면 처리하세요.'] if agy_menu else mg.header(data)+report.summary)
+            compact = section in ('updates', 'codex')
+            if compact:
+                header = ['업데이트 대상을 선택하세요.' if section=='updates' else 'Codex  · '+mg.update_status(data, report)]
             for i,line in enumerate(header):
                 warning = (i==2 and not data[3] and not agy_menu) or (i==3 and (report.pending or report.unknown))
                 put(win,1+i,1,line,4 if warning else 2 if i==3 else 0,i in (0,3,4))
-            top=5 if agy_menu else (7 if h>=len(labels)+12 else 6)
+            top=3 if compact else 5 if agy_menu else (7 if h>=len(labels)+12 else 6)
             for i,(_,label) in enumerate(labels):
                 put(win,top+i,1,('› ' if i==idx else '  ')+label,5 if i==idx else 1,i==idx)
             start=top+len(labels)+1
             help_lines = (['설치 파일을 바꾸기 전에 대상 버전을 확인합니다.',
                            '복원 후 AGY가 자체 업데이트될 수 있습니다.'] if agy_menu else report.lines)
+            if compact:
+                help_lines = []
             lines=[part for line in (result or help_lines) for part in wrap(line,w-3)]
             size=max(1,h-start-1)
             offset=min(offset,max(0,len(lines)-size))
@@ -1016,7 +1021,7 @@ def management_panel(win,dedicated=False):
             if isinstance(key,str): key=key.lower()
             if key in ('x','\x1b','\x03'):
                 if result:
-                    result,offset,follow,selected=[],0,'',''
+                    result,offset,follow=[],0,''
                     continue
                 if section:
                     section,selected=mg.parent_menu(section)
@@ -1044,7 +1049,7 @@ def management_panel(win,dedicated=False):
             result,offset,selected,follow=[],0,'',''
             if action in mg.SECTIONS:
                 section=action
-                refresh=action=='updates'
+                refresh=action in ('updates','codex_versions','codex_seats')
                 continue
             if action=='back':
                 section,selected=mg.parent_menu(section)
@@ -1095,6 +1100,7 @@ def management_panel(win,dedicated=False):
                 elif action=='agy_repair':
                     result=recovery.agy_repair(progress,confirm)
                 elif action=='rig':
+                    selected=action
                     progress('OpenRig CLI 설치 버전 및 npm 배포 버전 조회 중…')
                     pair=mg.rig_versions()
                     result=['OpenRig CLI    '+pair[0]+'   /   npm    '+pair[1]]
@@ -1113,7 +1119,7 @@ def management_panel(win,dedicated=False):
                 reason=str(exc) if isinstance(exc,(Notice,RuntimeError,ValueError)) else type(exc).__name__
                 label='데몬 재시작 보류' if action=='restart' and isinstance(exc,Notice) else '처리 결과 확인 필요'
                 result=[label,reason[:240]]
-                if section=='agy_versions':
+                if section in ('agy_versions','updates','codex_versions','codex_seats'):
                     selected=action
                 elif '작업 보류' in reason or '보류된 작업' in reason:
                     follow='blocked'
