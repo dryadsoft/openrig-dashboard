@@ -100,7 +100,21 @@ def roster_notice(q):
 
 
 def fleet():
-    nodes = rig("ps", "--nodes", "-A")
+    # Dynamic seats can be materialized before their first session. Their
+    # lifecycle belongs to the dashboard. The persistent Master still needs
+    # the boot timer and its normal manual-stop protection.
+    owners = {}
+    nodes = []
+    for node in rig("ps", "--nodes", "-A"):
+        name = node["rigName"]
+        if re.fullmatch(r"team-[0-9a-f]{16}", name):
+            if name not in owners:
+                path = HOME / ".local/state/openrig-dashboard/teams/rigs" / name / "owner.json"
+                owners[name] = json.loads(path.read_text()) if path.is_file() else {}
+            owner = owners[name]
+            if owner.get("rigId") and owner["rigId"] == node["rigId"]:
+                continue
+        nodes.append(node)
     result = {
         n["canonicalSessionName"]: n for n in nodes if n.get("canonicalSessionName")
     }

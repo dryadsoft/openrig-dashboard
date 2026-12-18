@@ -31,10 +31,25 @@ def run_exercise(home,version,env):
     return json.loads((home/'result.json').read_text())
 
 
+def trial_parent():
+    if sys.platform.startswith('linux'):
+        # The child changes HOME. Use the same account root on both sides.
+        import pwd
+        return Path(pwd.getpwuid(os.getuid()).pw_dir).resolve() / '.cache'
+    return Path('/tmp').resolve()
+
+
 @contextlib.contextmanager
 def temporary_home():
-    home = Path(tempfile.mkdtemp(prefix='rigtest-',dir='/tmp')).resolve()
+    parent = trial_parent()
+    if sys.platform.startswith('linux'):
+        parent.mkdir(mode=0o700, exist_ok=True)
+        if parent.is_symlink() or parent.stat().st_uid != os.getuid():
+            raise ValueError('격리 시험 폴더 소유권 확인 필요')
+    home = Path(tempfile.mkdtemp(prefix='rigtest-',dir=parent)).resolve()
     try:
+        # Skip zsh-newuser-install, which consumes the first tmux command.
+        (home/'.zshrc').touch(mode=0o600)
         yield home
     finally:
         # tmux kill-server returns before the last login shell flushes history.
@@ -131,7 +146,7 @@ def audit(rows, profiles, version):
 def exercise(version):
     import team_manager as m
     home = Path.home()
-    if (home.parent!=Path('/tmp').resolve() or not home.name.startswith('rigtest-')
+    if (home.parent!=trial_parent() or not home.name.startswith('rigtest-')
             or Path.cwd()!=home or not (home/'.openrig/daemon.json').is_file()):
         raise ValueError('격리 환경 필요')
     state = json.loads((home/'.openrig/daemon.json').read_text())

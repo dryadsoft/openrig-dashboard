@@ -47,6 +47,8 @@ class TrialTests(unittest.TestCase):
             remove(home)
         with patch.object(rt.shutil,'rmtree',side_effect=delayed),patch.object(rt.time,'sleep'):
             with rt.temporary_home() as home:
+                self.assertEqual(home.parent,rt.trial_parent())
+                self.assertEqual((home/'.zshrc').read_bytes(),b'')
                 (home/'.zsh_history').touch()
         self.assertFalse(home.exists())
         self.assertEqual(len(calls),2)

@@ -7,9 +7,25 @@ from pathlib import Path
 from unittest.mock import patch
 
 import linux_idle as idle
+import linux_host as host
 
 
 class LinuxIdleTests(unittest.TestCase):
+    def test_dashboard_generation_is_managed_separately(self):
+        name = "team-" + "a"*16
+        lead = dict(rigName="research", rigId="other", canonicalSessionName="lead@research")
+        master = dict(rigName="team-master", rigId="m", canonicalSessionName="orch-master@team-master")
+        build = dict(rigName=name, rigId="new", canonicalSessionName=None)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(host, "HOME", Path(tmp)), \
+                patch.object(host, "rig", return_value=[lead, master, build]):
+            path = Path(tmp)/".local/state/openrig-dashboard/teams/rigs"/name/"owner.json"
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps(dict(rigId="new")))
+            self.assertEqual(host.fleet(), {"lead@research":lead, "orch-master@team-master":master})
+            path.write_text(json.dumps(dict(rigId="old")))
+            with self.assertRaisesRegex(ValueError, "incomplete"):
+                host.fleet()
+
     def test_queue_handoff_blocks_team_sleep(self):
         group = {"reviewer@demo": {}}
         item = {"returnRoute": "reviewer@demo", "state": "in-progress"}
