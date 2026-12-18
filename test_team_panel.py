@@ -1,0 +1,85 @@
+import tempfile
+from pathlib import Path
+import unittest
+from unittest.mock import Mock, patch
+
+import localrig
+import team_manager
+import team_panel
+import team_profiles
+
+
+class PanelTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.ledger = Mock()
+        self.ledger.home = self.root / 'master'
+        self.ledger.rows.return_value = []
+        self.ui = Mock()
+        self.win = Mock()
+        self.win.getmaxyx.return_value = (24, 80)
+
+    def run_panel(self, keys, project='/project'):
+        self.win.get_wch.side_effect = keys
+        with patch.object(team_manager, 'ROOT', self.root), \
+             patch.object(team_manager, 'Ledger', return_value=self.ledger), \
+             patch.object(localrig, 'local_only'):
+            team_panel.panel(self.ui, self.win, project)
+
+    def test_request_requires_confirmation_and_preserves_body(self):
+        self.ui.read_line.return_value = '작업 원문'
+        self.ui.ask.return_value = True
+        self.ledger.request.return_value = {'id': 'new'}
+        self.run_panel(['n', '\x1b'])
+        args = self.ledger.request.call_args.args
+        self.assertEqual(args[0], '/project')
+        self.assertEqual(args[2], '작업 원문')
+        self.assertTrue(args[1])
+        self.assertFalse((self.root / 'enabled').exists())
+        self.ledger.db.close.assert_called_once()
+
+    def test_cancelled_confirmation_does_not_request(self):
+        self.ui.read_line.return_value = '작업 원문'
+        self.ui.ask.return_value = False
+        self.run_panel(['n', '\x1b'])
+        self.ledger.request.assert_not_called()
+
+    def test_cancellation_targets_selected_task_only(self):
+        self.ledger.rows.return_value = [
+            dict(id='a', state='running', project='/project', request='first'),
+            dict(id='b', state='waiting', project='/project', request='second')]
+        self.ui.ask.return_value = True
+        self.run_panel([team_panel.c.KEY_DOWN, 'c', '\x1b'])
+        self.ledger.cancel.assert_called_once_with('b')
+
+    def test_project_profile_manual_and_clear(self):
+        self.ui.ask.return_value = True
+        self.ui.read_line.side_effect = [
+            'project', 'build', 'manual',
+            '{"runtime":"codex","model":"gpt-6.2-sol","effort":"high"}',
+            'project', 'build', 'clear']
+        self.run_panel(['p', '\x1b'])
+        choices = team_profiles.settings(self.ledger.home)
+        self.assertEqual(len(choices), 1)
+        self.assertEqual(choices[0]['value']['effort'], 'high')
+        self.run_panel(['p', '\x1b'])
+        self.assertEqual(team_profiles.settings(self.ledger.home), [])
+
+    def test_ineligible_recommendation_cannot_apply(self):
+        task = dict(id='a', state='evaluation', project='/project', request='check',
+                    category='logic', risk='low', checks=['review', 'qa'],
+                    profiles=team_profiles.defaults())
+        self.ledger.rows.return_value = [task]
+        self.ui.ask.return_value = True
+        self.ui.read_line.side_effect = [
+            'build',
+            '{"runtime":"codex","model":"gpt-6.2-sol","effort":"high"}']
+        self.run_panel(['s', '\x1b'])
+        self.assertEqual(team_profiles.settings(self.ledger.home), [])
+        self.assertIn('insufficient comparison samples', self.ui.ask.call_args.args[2])
+
+
+if __name__ == '__main__':
+    unittest.main()

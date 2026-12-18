@@ -77,7 +77,9 @@ def discover(rows,overrides):
     leaders=set()
     for k,r in rows.items():
         t,n=k
-        if t in overrides:
+        if k == ('team-master', 'orch.master'):
+            leaders.add(k)
+        elif t in overrides:
             if not isinstance(overrides[t],list): raise Notice('leads.json 배열 형식 확인')
             if n in overrides[t]: leaders.add(k)
         elif (r.get('role') or '').lower()=='lead' or re.search(r'(^|[._-])lead($|[._-])',n,re.I):

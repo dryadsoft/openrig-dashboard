@@ -1,10 +1,21 @@
 import unittest, os
 from unittest.mock import Mock, patch
+import tempfile
+from pathlib import Path
+import team_manager as tm
 import dashboard as d
 import localrig as p
 
 class Tests(unittest.TestCase):
     def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = patch.object(tm, 'ROOT', Path(folder.name).resolve())
+        root.start()
+        self.addCleanup(root.stop)
+        ledger = patch.object(tm, 'Ledger')
+        self.ledger = ledger.start()
+        self.addCleanup(ledger.stop)
         self.rows={('starter',n):dict(rigId='abc',sessionStatus='running',
             startupStatus='ready',needsAttention=False,activity='idle',canonicalSessionName=n.replace('.','-')+'@starter')
             for n in ['dev.build','dev.qa','dev.review','dev.agy','orch.lead']}
@@ -37,6 +48,25 @@ class Tests(unittest.TestCase):
             self.assertEqual(call.call_args.kwargs['input'],'시장 조사 $(echo test)')
             with self.assertRaises(d.Notice): d.assign(d.keys[1],'bad','test')
             self.assertEqual(call.call_count,1)
+
+    def test_master_assignment_uses_local_ledger(self):
+        (tm.ROOT / 'enabled').touch()
+        win = Mock()
+        win.getmaxyx.return_value = (24, 80)
+        win.get_wch.side_effect = ['q', '일', '\n', 'y', 'x']
+        project = str(tm.ROOT)
+        with patch.dict(os.environ, {'OPENRIG_DASHBOARD_SMOKE':'0'}), \
+                patch.object(d, 'c'), patch.object(d, 'put'), patch.object(d, 'draw'), \
+                patch.object(d.projects, 'load', return_value=(project, [project])), \
+                patch.object(d, 'snapshot', return_value=(self.rows, [], {})), \
+                patch.object(p, 'local_only') as local, patch.object(d, 'assign') as assign:
+            d.main(win)
+        local.assert_called_once()
+        assign.assert_not_called()
+        request = self.ledger.return_value.request
+        request.assert_called_once()
+        self.assertEqual(request.call_args.args[::2], (project, '일'))
+        self.ledger.return_value.db.close.assert_called_once()
 
     def test_assignment_popup(self):
         for confirm,error,reads in [('y',None,4), ('n',None,5), ('Y',p.Notice('등록 미확인'),5)]:
@@ -403,6 +433,14 @@ class TaskInput(unittest.TestCase):
 
 class Projects(unittest.TestCase):
     def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = patch.object(tm, 'ROOT', Path(folder.name).resolve())
+        root.start()
+        self.addCleanup(root.stop)
+        ledger = patch.object(tm, 'Ledger')
+        self.ledger = ledger.start()
+        self.addCleanup(ledger.stop)
         from tempfile import TemporaryDirectory
         self.temp = TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -504,6 +542,14 @@ class Projects(unittest.TestCase):
 
 class BlockedItems(unittest.TestCase):
     def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = patch.object(tm, 'ROOT', Path(folder.name).resolve())
+        root.start()
+        self.addCleanup(root.stop)
+        ledger = patch.object(tm, 'Ledger')
+        self.ledger = ledger.start()
+        self.addCleanup(ledger.stop)
         self.row = dict(qitemId='qitem-123-abc', destinationSession='advisor-lead@kernel',
                         state='blocked', blockedOn='external:codex-hook-review', tsUpdated='2026-01-02')
         local = patch.object(p, 'local_only')

@@ -15,6 +15,23 @@ def seat(name='dev-build@starter',pid=12):
 
 
 class Fleet(unittest.TestCase):
+    def setUp(self):
+        managed = patch('runtime_compat.managed', return_value=False)
+        self.managed = managed.start()
+        self.addCleanup(managed.stop)
+
+    @patch.object(mg.localrig, 'local_only')
+    def test_managed_update_requires_verified_release(self, local):
+        self.managed.return_value = True
+        data = ('0.177.4', '0.178.0', None, True)
+        with patch.object(mg, 'info', return_value=data), patch.object(f.v, 'stage') as stage, \
+                patch('runtime_compat.require_verified', side_effect=ValueError('unverified')), \
+                patch.object(f.v, 'switch') as switch:
+            with self.assertRaisesRegex(ValueError, 'unverified'):
+                mg.execute('update', data, None, Mock(), Mock())
+            stage.assert_called_once_with(f.v.ROOT, data[1], launcher=False)
+            switch.assert_not_called()
+
     def test_local_codex_only(self):
         rows=[seat(),seat('advisor-lead@kernel'),dict(seat(),runtime='terminal')]
         self.assertEqual(f.rows(lambda *a:json.dumps(rows)),rows[:2])

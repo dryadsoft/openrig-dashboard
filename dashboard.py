@@ -26,8 +26,14 @@ keys=[]
 leaders=set()
 roster={}
 addresses=set()
+def display_address(k, row):
+    if row.get('canonicalSessionName'):
+        return row['canonicalSessionName']
+    logical = k[1].replace('.', '-') if k[0].startswith('team-') else k[1]
+    return logical+'@'+k[0]
+
 def address(k):
-    return roster[k].get('canonicalSessionName') or k[1]+'@'+k[0]
+    return display_address(k, roster[k])
 
 def worker(k):
     if k in leaders: raise Notice('Lead는 종료할 수 없습니다')
@@ -87,7 +93,8 @@ def snapshot(on_wait=None):
     seats=policy.fleet(on_wait=on_wait)
     order,roles=policy.discover(seats,policy.load_roles())
     active={r['canonicalSessionName'] for r in seats.values() if r['canonicalSessionName']}
-    jobs=[q for q in policy.queue(on_wait=on_wait) if {q['sourceSession'],q['destinationSession']} & active]
+    visible=active | {display_address(k,r) for k,r in seats.items() if k[0].startswith('team-')}
+    jobs=[q for q in policy.queue(on_wait=on_wait) if {q['sourceSession'],q['destinationSession']} & visible]
     display_states(seats,jobs,on_wait)
     keys,leaders,roster,addresses=order,roles,seats,active
     try: stats=resources(on_wait)
@@ -690,6 +697,8 @@ def draw(win,data,idx,queue_mode,pos,msg,project=None):
             if lead:
                 role='★ '+team+(' / '+node if len(team)+len(node)<=17 else ' Lead')
             label,color=r.get('_display') or recovery.seat_state(r,{})
+            if team.startswith('team-') and r.get('sessionStatus') is None and not r.get('canonicalSessionName'):
+                label,color='기동 전',3
             count=sum(q['destinationSession']==address(k) for q in jobs)
             ram,cpu=stats.get(address(k),(None,None))
             if i==idx: put(win,y,0,' '*(w-1),5)
@@ -707,7 +716,7 @@ def draw(win,data,idx,queue_mode,pos,msg,project=None):
             if not msg:
                 put(win,h-3,1,'접속 중 Esc / Ctrl+C 닫기 · Ctrl+] 목록',3)
         else: put(win,5,1,'표시할 로컬 작업 좌석이 없습니다.',3)
-        put(win,h-2,1,'Q Lead 배정   Enter 터미널   W 호출   S 휴면',1)
+        put(win,h-2,1,'T 팀 관리  Q 배정  Enter 접속  W 호출  S 휴면',1)
         put(win,h-1,1,'A 일괄 휴면  ↑↓ 이동  Tab 큐  R 갱신  X 닫기',1)
     if msg: put(win,h-3,1,msg,4,True)
     win.refresh()
@@ -1076,6 +1085,11 @@ def management_panel(win,dedicated=False):
                     if not hook: raise Notice('로컬 어댑터를 확인하세요.')
                     progress('실행 중인 에이전트 연결 중')
                     result=policy.run(str(hook),'show').splitlines()
+                elif action=='compat':
+                    selected=action
+                    import runtime_compat
+                    progress('런타임별 버전과 검증 기록 확인 중')
+                    result=runtime_compat.lines()
                 elif action in ('agy_status','agy_update','agy_rollback'):
                     result=agy_action(win,action,title,progress,confirm)
                 elif action=='agy_repair':
@@ -1183,6 +1197,17 @@ def main(win):
             due=0
             win.clear()
             continue
+        if key=='t':
+            try:
+                import team_panel
+                team_panel.panel(sys.modules[__name__], win, project)
+            except CloseDashboard:
+                return
+            except Exception as exc:
+                msg='팀 관리 확인 필요 · '+str(exc)
+            due=0
+            win.clear()
+            continue
         if key=='m':
             management_panel(win)
             due=0
@@ -1222,6 +1247,19 @@ def main(win):
                 msg=batch_stop(win)
             elif key=='q':
                 msg=''
+                import team_manager as tm
+                if (tm.ROOT/'enabled').is_file():
+                    policy.local_only()
+                    if not project:
+                        raise Notice('P에서 프로젝트를 선택하세요')
+                    body=ask(win,'작업 입력  →  Master Lead',mode='assignment')
+                    if body and ask(win,'Master Lead 작업 등록',projects.task(project,body),mode='assignment'):
+                        ledger=tm.Ledger()
+                        try:
+                            msg='등록됨 · '+ledger.request(project,uuid.uuid4().hex,body)['id']
+                        finally:
+                            ledger.db.close()
+                    continue
                 lead=policy.target(k,leaders)
                 label=Path(project).name if project else '프로젝트 미선택'
                 body=ask(win,'작업 입력  →  '+address(lead)+' · '+label,mode='assignment')

@@ -193,6 +193,36 @@ class ResumeLauncherTest(unittest.TestCase):
         args[1] = 'read-only'
         self.assertEqual(self.launch(args),['0.178.0']+args)
 
+    @patch.object(versions,'verify_staged')
+    def test_candidate_launcher_round_trip_preserves_permission_scope(self,verify):
+        root = self.wrapper.parents[1]
+        candidate = root/'releases/0.179.0/bin/codex'
+        candidate.parent.mkdir(parents=True)
+        candidate.write_text(self.active.read_text().replace('0.178.0','0.179.0'))
+        candidate.chmod(0o755)
+        before = self.wrapper.read_bytes()
+        versions.switch(root,'0.179.0')
+        key = 'sandbox_workspace_write.writable_roots='
+        args = ['-s','workspace-write','-a','never','-c',key+'[]']+self.args[2:]
+        self.assertEqual(self.launch(args),['0.179.0']+args[:5]+[key+'["/one two", "/work/.git"]']+
+                         args[6:8]+['-C','/work','-c','foo=bar'])
+        self.assertEqual(self.launch(args,''),['0.179.0']+args)
+        args[5]=key+'["/custom"]'
+        self.assertEqual(self.launch(args),['0.179.0']+args)
+        versions.switch(root)
+        self.assertEqual(before,self.wrapper.read_bytes())
+        self.assertEqual(versions.status(root)['active'],'0.178.0')
+
+    @patch.object(versions,'verify_staged')
+    def test_custom_launcher_blocks_candidate(self,verify):
+        root = self.wrapper.parents[1]
+        (root/'releases/0.179.0').mkdir()
+        self.wrapper.write_text('custom')
+        with self.assertRaisesRegex(ValueError,'사용자 지정'):
+            versions.switch(root,'0.179.0')
+        self.assertEqual(self.wrapper.read_text(),'custom')
+        self.assertEqual(versions.status(root)['active'],'0.178.0')
+
     def test_exec_failure_only(self):
         self.active.write_text('#!/bin/sh\nexit 17\n')
         with self.assertRaises(subprocess.CalledProcessError) as error:

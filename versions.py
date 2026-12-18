@@ -114,6 +114,16 @@ except (OSError, ValueError, KeyError) as error:
     sys.exit("OpenRig Codex: " + str(error))
 '''
 
+RESUME_FIX = ('0.178.0','0.179.0')
+
+
+def launcher_for(release):
+    # Keep the exact previously qualified launcher for older releases.
+    if release!='0.179.0':
+        return WRAPPER
+    return WRAPPER.replace('active != "0.178.0"', 'active not in ("0.178.0", "0.179.0")')
+
+
 REQUIREMENT = 'anchor apple generic and certificate leaf[subject.OU] = "2DC432GLL2"'
 
 
@@ -279,22 +289,27 @@ def status(root):
     return data
 
 
+def _write_launcher(root, release):
+    path = root / "bin/codex"
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("전용 실행기 경로 확인 필요")
+    current = path.read_bytes()
+    desired = launcher_for(release)
+    if current == desired.encode():
+        return
+    if current not in {launcher_for(v).encode() for v in RESUME_FIX} and hashlib.sha256(current).hexdigest() not in {
+            "e6755fac03408883df4f883b43fca85a45701dbc38c4cbca0989591bc822e0e8",
+            "5a0741afc1a9a40facee833873da8c56e5f74c937968296e178c22914d1cc95d"}:
+        raise ValueError("사용자 지정 실행기 유지 · 호환성 확인 필요")
+    atomic_write(path, desired, 0o755)
+
+
 def refresh_launcher(root):
     with lock(root):
-        path = root / "bin/codex"
-        if path.is_symlink() or not path.is_file():
-            raise ValueError("전용 실행기 경로 확인 필요")
-        current = path.read_bytes()
-        if current == WRAPPER.encode():
-            return
-        if hashlib.sha256(current).hexdigest() not in {
-                "e6755fac03408883df4f883b43fca85a45701dbc38c4cbca0989591bc822e0e8",
-                "5a0741afc1a9a40facee833873da8c56e5f74c937968296e178c22914d1cc95d"}:
-            raise ValueError("사용자 지정 실행기 유지 · 호환성 확인 필요")
-        atomic_write(path, WRAPPER, 0o755)
+        _write_launcher(root,status(root)['active'])
 
 
-def stage(root, requested):
+def stage(root, requested, launcher=True):
     source = None
     if requested:
         requested = version(requested)
@@ -321,9 +336,14 @@ def stage(root, requested):
                     receipts.mkdir(exist_ok=True)
                     atomic_write(receipts / f"{requested}.json", json.dumps(hashes), 0o600)
                 os.rename(package, destination)
+        if not launcher:
+            return
         bindir = root / "bin"
         bindir.mkdir(exist_ok=True)
-        atomic_write(bindir / "codex", WRAPPER, 0o755)
+        if (bindir/'codex').exists() or (bindir/'codex').is_symlink():
+            _write_launcher(root,status(root)['active'])
+        else:
+            atomic_write(bindir / "codex", launcher_for(status(root)['active']), 0o755)
 
 
 def verify_staged(root, requested):
@@ -335,16 +355,29 @@ def verify_staged(root, requested):
     verify(package, requested)
 
 
-def switch(root, requested=None):
+def switch(root, requested=None, expected=None):
     with lock(root):
         state = status(root)
+        if expected is not None and state['active'] != expected:
+            raise ValueError('Codex 전환 중 활성 버전 변경')
         target = version(requested) if requested else state["previous"]
         if not target or target not in state["staged"]:
             raise ValueError("Requested release has not been staged")
         verify_staged(root, target)
         if target != state["active"]:
+            if root == ROOT:
+                import runtime_compat
+                runtime_compat.guard_switch(target)
             updated = {"active": target, "previous": state["active"]}
-            atomic_write(root / "state.json", json.dumps(updated) + "\n", 0o600)
+            change = target=='0.179.0' or state['active']=='0.179.0'
+            if change:
+                _write_launcher(root,target)
+            try:
+                atomic_write(root / "state.json", json.dumps(updated) + "\n", 0o600)
+            except Exception:
+                if change:
+                    _write_launcher(root,state['active'])
+                raise
 
 
 def main():
@@ -356,7 +389,8 @@ def main():
         actions.add_parser(name)
     args = parser.parse_args()
     if args.action == "stage":
-        stage(ROOT, args.version)
+        import runtime_compat
+        stage(ROOT, args.version, launcher=not runtime_compat.managed())
     elif args.action == "activate":
         switch(ROOT, args.version)
     elif args.action == "rollback":

@@ -81,6 +81,7 @@ def menu(data, report, held, section='', follow=''):
                 ('agy_rollback','AGY 이전 버전 복원'), ('back','돌아가기')]
     if section == 'updates':
         labels = actions(data, report)
+        labels.append(('compat','런타임 호환성 · Codex / AGY / Claude Code'))
         if report.agy:
             labels.insert(1, ('agy_versions',SECTIONS['agy_versions']))
         return labels + [('back','돌아가기')]
@@ -240,7 +241,7 @@ def confirm(action,data, guided_run=False):
     target = {'update':installed,'rollback':previous,'apply':current}[action]
     lines = ['대상  Kernel 및 일반 Codex 좌석',
              ('적용할 버전  '+target if action=='apply' else f'{current or "미설정"} → {target}')]
-    if target=='0.178.0' and versions.TARGET!=versions.LINUX:
+    if target in versions.RESUME_FIX and versions.TARGET!=versions.LINUX:
         lines += ['주의  이 버전에서 Build·QA 복구 실패 이력 있음',
                   '오류  Cannot confirm --add-dir']
     if pinned or guided_run:
@@ -258,8 +259,16 @@ def execute(action,data,output,progress,cancel):
     target = {'update':installed,'rollback':previous,'apply':current}[action]
     if action=='update':
         progress(f'1/3  {target} 패키지 준비 및 무결성 확인 중')
-        versions.stage(versions.ROOT,target)
+        import runtime_compat
+        if runtime_compat.managed():
+            versions.stage(versions.ROOT,target,launcher=False)
+            runtime_compat.require_verified(target)
+        else:
+            versions.stage(versions.ROOT,target)
     if action=='apply' and pinned:
+        import runtime_compat
+        if runtime_compat.managed():
+            runtime_compat.require_verified(target)
         cancel()
         progress(f'전용 버전 {target} 실행 파일 확인 중')
         versions.verify_staged(versions.ROOT,target)
@@ -270,7 +279,7 @@ def execute(action,data,output,progress,cancel):
     if not pinned:
         return [f'전용 버전 변경 완료  {target}', '좌석 적용 대기 · 현재 실행 버전은 유지됩니다.',
                 '데몬이 전용 경로로 시작되면 적용됩니다.']
-    if target=='0.178.0' and action!='update':
+    if target in versions.RESUME_FIX and action!='update':
         cancel()
         versions.refresh_launcher(versions.ROOT)
     prefix = '3/3  ' if action=='update' else ''

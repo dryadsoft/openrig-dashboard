@@ -4,7 +4,13 @@
 
 # OpenRig Dashboard
 
-**Linux & macOS** · Herdr TUI · v2.11.2
+**Linux & macOS** · Herdr TUI · v2.15.0
+
+Unattended teams reuse scoped lessons after Lead review, Master approval and archival. Run `python3 team_lessons.py list` to inspect local entries. See [lesson handling](TEAMS.md#교훈-승계).
+
+Open M → 업데이트 관리 → 런타임 호환성 to inspect installed tools and Codex qualification. Run `python3 runtime_compat.py status` for a read-only summary. Live tests use a temporary copy of local Codex credentials and consume model quota. See [team operations](TEAMS.md) before enabling monitoring or promotion.
+
+Press T for the opt-in task ledger, profiles and statistics. Installing the plugin does not start the Master or service. See [team operations](TEAMS.md).
 
 The dashboard counts non-Kernel team seats. Recovery counts Codex seats including Kernel. Both show 휴면 for registered sleepers, 수동 중지 for manual stops, 오프라인 for disconnected seats and 확인 필요 for uncertain registrations. The Linux idle-bridge status action reads registrations without waking seats.
 

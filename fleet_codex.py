@@ -174,7 +174,7 @@ def resume_failure(row):
     return None
 
 
-def resume_guard(plan):
+def resume_guard(plan, active='0.178.0'):
     pid = (plan.get('oldProcess') or {}).get('pid')
     if type(pid) is not int or pid <= 1:
         return '재시작 대상 PID 미확인'
@@ -199,8 +199,8 @@ def resume_guard(plan):
             supported = ('sandbox_mode = "workspace-write"' in lines
                          and not any('writable_roots' in line for line in lines))
         if not supported:
-            return '0.178.0 대화 복원과 --add-dir 충돌 · 기존 버전 유지'
-        if BIN.read_text() != v.WRAPPER:
+            return active+' 대화 복원과 --add-dir 충돌 · 기존 버전 유지'
+        if BIN.read_text() != v.launcher_for(active):
             return '전용 실행기 갱신 필요 · 기존 버전 유지'
     except (OSError, ValueError, subprocess.SubprocessError):
         return '실행 옵션 또는 전용 실행기 확인 실패 · 기존 버전 유지'
@@ -211,7 +211,7 @@ def plan_refusal(run, cmd, active=None):
     try:
         plan = json.loads(run(*cmd,'--plan'))
         if plan.get('ok') is True:
-            return resume_guard(plan) if active=='0.178.0' else None
+            return resume_guard(plan,active) if active in v.RESUME_FIX else None
         code = plan.get('code') or '계획 확인 실패'
     except (RuntimeError,ValueError,subprocess.SubprocessError) as exc:
         code = str(exc)[:80]
@@ -224,16 +224,27 @@ def plan_refusal(run, cmd, active=None):
     return code
 
 
+def dynamic(name):
+    return bool(re.fullmatch(r'team-[0-9a-f]{16}',name or ''))
+
+
 def migrate(output, progress, cancel):
     active = require_pin()
     report = []
-    targets = rows(output)
+    targets = sorted(rows(output),key=lambda r:r.get('rigName')=='team-master')
     if not targets:
         return ['보류 · 조회된 Codex 좌석 없음']
     for index,r in enumerate(targets,1):
         cancel()
-        progress(f"{index}/{len(targets)}  {r['canonicalSessionName']} 확인 중")
-        seat = r['canonicalSessionName']
+        seat = r.get('canonicalSessionName') or r['logicalId']+'@'+r['rigName']
+        progress(f"{index}/{len(targets)}  {seat} 확인 중")
+        name = r.get('rigName','')
+        if dynamic(name) and r['sessionStatus']=='running':
+            report.append(seat+' 보류 · 동적 팀 실행 중')
+            continue
+        if name=='team-master' and any('보류' in line or '중단' in line for line in report):
+            report.append(seat+' 보류 · 다른 좌석 적용 대기')
+            continue
         if r['sessionStatus']!='running':
             report.append(seat+' 다음 실행 시 적용')
             continue
