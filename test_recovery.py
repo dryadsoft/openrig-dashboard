@@ -229,7 +229,8 @@ class RecoveryTests(unittest.TestCase):
                 r.restart_stamp(None)
         for token,expected in [('original',True),('other',False)]:
             self.api.return_value = dict(ok=True,planOnly=True,conversationId=token,pane='%5',oldProcess={'pid':123})
-            with patch.object(r.localrig,'run',side_effect=['%5 10','codex','123 10']):
+            command = 'codex -c developer_instructions="your session can resume from an earlier moment"'
+            with patch.object(r.localrig,'run',side_effect=['%5 10',command,'123 10']):
                 self.assertEqual(r.live_codex_identity(row,None),expected)
                 self.assertIn('--plan',self.api.call_args.args)
 

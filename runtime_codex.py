@@ -28,8 +28,11 @@ def live_codex_identity(row, cancel):
         argv = localrig.run('ps','-ww','-p',str(pid),'-o','command=',on_wait=cancel).split()
         if not argv or os.path.basename(argv[0]) != 'codex':
             return False
-        if 'resume' in argv:
-            if argv[argv.index('resume')+1:][:1] != [token]:
+        # ps flattens quoted configuration. A word in the embedded role text
+        # is not a subcommand. Use the native plan for ambiguous launches.
+        position = argv.index('resume') if 'resume' in argv else None
+        if position and not any('developer_instructions=' in arg for arg in argv[:position]):
+            if argv[position+1:][:1] != [token]:
                 return False
         else:
             # A fresh start can have a verified native log binding without a resume argument.
