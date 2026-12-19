@@ -27,7 +27,7 @@ MASTER = 'team-master'
 MASTER_SEAT = 'orch-master@team-master'
 ACTIVE = {'expanding','doc_review','preparing', 'launching', 'dispatch', 'running', 'evaluation', 'approved',
           'reporting', 'closing', 'cancel_requested', 'interrupted'}
-LABEL = dict(git_review='Git 승인 대기',git_running='Git 실행 확인',git_check='Git 결과 확인',
+LABEL = dict(git_proposed='Git 범위 확인',git_review='Git 승인 대기',git_running='Git 실행 확인',git_check='Git 결과 확인',
              doc_review='문서 검증',expanding='팀 승격',recommendation='추천 승인 대기', inbox='접수', planning='계획', waiting='자원 대기', preparing='팀 준비',
              launching='기동 확인', dispatch='인계', running='수행', evaluation='평가 대기',
              approved='보고 대기', reporting='보고 중', closing='종료 확인', archived='보관',
@@ -252,7 +252,7 @@ class Ledger:
             except ProcessLookupError:
                 return self.save(t,'git_uncertain',state='git_check',error='실행 중단 · HEAD와 원격 확인 필요')
         require(t['state'] in ('inbox','planning','recommendation','waiting','running','evaluation',
-                               'interrupted','git_review','git_check','doc_review'), '현재 단계 취소 불가')
+                               'interrupted','git_review','git_check','git_proposed','doc_review'), '현재 단계 취소 불가')
         return self.save(t, 'cancel', state='cancel_requested' if t['state'] in ACTIVE and t['state']!='doc_review' else 'cancelled')
 
 
@@ -344,7 +344,7 @@ class Manager:
             if 'routing' not in t:
                 action = team_delivery.intent(t['request'])
                 spec = team_delivery.snapshot(t['project'],action) if action else None
-                t = s.save(t,'routing',routing=1,delivery=spec,unattended=True)
+                t = s.save(t,'routing',routing=1,delivery=spec,unattended=True,git_classifier=True)
             enqueue(MASTER_SEAT,queue_id(t,'plan'),team_policy.plan_body(t),team_policy.TAG)
             return s.save(t,'registered',state='planning',unattended=True)
         if state!='inbox':
@@ -359,12 +359,24 @@ class Manager:
                 result.pop('lesson',None)
                 if t.get('delivery'):
                     spec = t['delivery']
+                    if 'repos' in spec:
+                        import team_batch
+                        team_batch.validate(spec,result)
+                        return s.save(t,'git_review',state='git_review',route='git',
+                                      review=result,proposals=master_note)
                     subject = result.get('subject','')
                     require(set(result)=={'digest','subject','proof'} and result['digest']==spec['digest']
                             and team_routes.text(subject,160) and subject.isprintable()
                             and team_routes.text(result['proof']),'Git 검토 근거 확인 필요')
                     return s.save(t,'git_review',state='git_review',route='git',subject=subject,
                                   reason=result['proof'],proposals=master_note)
+                if t.get('git_classifier') and result.get('route')=='git':
+                    action = result.get('action')
+                    require(action in ('all-commit','all-commit-push') and set(result)=={'route','action'}
+                            and re.search('commit|커밋',t['request'],re.I)
+                            and (action=='all-commit' or re.search('push|푸시|푸쉬',t['request'],re.I)),
+                            'Git 요청 범위를 명시하세요')
+                    return s.save(t,'git_proposed',state='git_proposed',route='git',suggestion=action)
                 if t.get('routing')==1 and result.get('route')=='answer':
                     require(not team_routes.modification(t['request']),'변경 요청은 답변만으로 완료할 수 없습니다')
                     require(set(result)=={'route','answer','proof'} and team_routes.text(result['answer'])

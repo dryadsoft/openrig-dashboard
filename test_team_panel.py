@@ -51,6 +51,19 @@ class PanelTests(unittest.TestCase):
             self.run_panel(['y','x'])
             run.assert_called_once_with(self.ledger,task)
 
+    def test_git_retry_only_after_scope_confirmation(self):
+        task = dict(id='old',state='planning',project='/project',error='blocked',
+                    request='변경된파일 모두 commit push 진행해')
+        self.ledger.rows.return_value = [task]
+        with patch('team_delivery.retry') as retry, patch('team_delivery.execute') as run:
+            self.ui.ask.return_value=False
+            self.run_panel(['g','x'])
+            retry.assert_not_called()
+            self.ui.ask.return_value=True
+            self.run_panel(['g','x'])
+            retry.assert_called_once_with(self.ledger,task)
+            run.assert_not_called()
+
     def test_cancelled_confirmation_does_not_request(self):
         self.ui.read_line.return_value = '작업 원문'
         self.ui.ask.return_value = False

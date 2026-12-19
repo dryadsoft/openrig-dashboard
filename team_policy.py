@@ -84,6 +84,19 @@ def message(task, phase, instruction, response, **details):
 def plan_body(task):
     if task.get('delivery'):
         spec = task['delivery']
+        if 'repos' in spec:
+            return message(task,'plan',
+                'Your ONLY task is a read-only review. The host handles staging, commit and push '
+                'separately after human approval. Do not execute these operations or access the network. '
+                'Confirm the request covers all changes and matches snapshot.action. Inspect staged, '
+                'unstaged and untracked files in each repo, including child links. Read applicable AGENTS.md. '
+                'Run permitted required tests or inspect existing evidence matching this exact change. '
+                'Do not claim PASS without concrete evidence. If missing, return {"blocked":"reason and next step"}. '
+                'Group files by logical change within each repo. Separate docs and code where possible. '
+                'Cover each files and links key exactly once, relative to its repo. Never include commands.',
+                dict(digest=spec['digest'],groups=[dict(repo='.',subject='short subject',files=['relative path'])],
+                     checks={key:dict(status='PASS',proof='actual evidence') for key in spec['checks']}),
+                project=task['project'],snapshot=spec)
         return message(task,'plan','Read-only Git review. Do not commit, push or make network requests. '
                        'Inspect the exact staged diff for commit or the listed existing commits for push. '
                        'Verify repository checks, scope, and sensitive files. If uncertain return blocked. '
@@ -91,7 +104,13 @@ def plan_body(task):
                        dict(digest=spec['digest'],subject='summary',proof='checks and reviewed changes'),
                        project=task['project'],snapshot=spec)
     if task.get('routing')==1:
-        return message(task,'plan',team_routes.PLAN,dict(route='team',category='logic',risk='normal',
+        instruction = team_routes.PLAN
+        if task.get('git_classifier'):
+            instruction = ('For a clear natural language request to commit or push all changed files, '
+                           'return only {"route":"git","action":"all-commit or all-commit-push"}. '
+                           'This is a suggestion for human review only. Never suggest Git for a question, '
+                           'negation, file subset, deployment, or other combined operation. ' + instruction)
+        return message(task,'plan',instruction,dict(route='team',category='logic',risk='normal',
                        criteria='completion criteria',checks=['test'],resources=[]),project=task['project'])
     return message(task,'plan','Plan only. Keep the requested local scope. Include required checks. '
                    'Use risk low, normal or high. Use category ui for visual tasks. '
@@ -117,6 +136,8 @@ def response(row, key, seat, body, *, allow_blocked=False):
     result = json.loads(raw)
     if allow_blocked and isinstance(result,dict) and 'blocked' in result:
         return {'escalate':True}
+    if isinstance(result,dict) and isinstance(result.get('blocked'),str):
+        raise ValueError('무인 작업 보류 · '+result['blocked'][:200])
     if not isinstance(result,dict) or not result or 'blocked' in result:
         raise ValueError('무인 작업 보류 · '+str(result)[:160])
     return result

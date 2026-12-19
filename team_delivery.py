@@ -11,23 +11,44 @@ import projects
 
 
 def intent(request):
+    # Only explicit action requests may enter delivery. Never infer "all" from a bare commit.
     text = re.sub(r'\s+', '', request.lower()).strip('.!')
-    text = re.sub(r'(진행해줘|진행해|해줘|해주세요|진행)$', '', text)
-    return {'커밋':'commit','커밋푸시':'commit-push','커밋후푸시':'commit-push','푸시':'push',
-            'commit':'commit','commit-push':'commit-push','commitpush':'commit-push',
-            'push':'push'}.get(text.lstrip('$'))
+    text = re.sub(r'(?:진행|실행|처리|부탁)?(?:해줘|해주세요|해줘요|해|드립니다|합니다|해줄래)?$', '', text)
+    text = text.removeprefix('$')
+    action = r'(?:git)?(?:커밋|commit)(?:(?:후에?|하고|한뒤|한후|하고나서|및|이랑|해서|[-,→])?(?:git)?(?:푸시|푸쉬|push))?'
+    if re.fullmatch(r'(?:git)?(?:푸시|푸쉬|push)', text):
+        return 'push'
+    if re.fullmatch(action,text):
+        return 'commit-push' if text.endswith(('푸시','푸쉬','push')) else 'commit'
+    scope = (r'(?:현재|지금|이번|작업한|프로젝트의|이프로젝트의|수정한|변경한|변경된|수정된|'
+             r'변경사항|변경내용|변경분|변경파일|수정사항|파일들?|내용|사항|서브모듈|포함해서|포함|'
+             r'까지|도|을|를|의|모두|전부|다|전체|all|changed|changes|files?)+')
+    match = re.fullmatch('('+scope+')('+action+')',text)
+    if not match:
+        match = re.fullmatch('('+action+')('+scope+')',text)
+        if not match:
+            return None
+        command,scope_text = match.groups()
+    else:
+        scope_text,command = match.groups()
+    if re.search('모두|전부|전체|다|all|변경사항|변경분|변경내용|변경된파일|수정된파일|changes',scope_text):
+        return 'all-commit-push' if command.endswith(('푸시','푸쉬','push')) else 'all-commit'
+    return None
 
 
 def git(project, *args):
     env = {k:v for k,v in os.environ.items() if not k.startswith('GIT_')}
-    env['GIT_TERMINAL_PROMPT'] = '0'
+    env.update(GIT_TERMINAL_PROMPT='0',GIT_LITERAL_PATHSPECS='1',GIT_OPTIONAL_LOCKS='0')
     try:
         result = subprocess.run(['git','-C',str(project),*args],env=env,stdin=subprocess.DEVNULL,
                                 capture_output=True,timeout=120)
     except subprocess.TimeoutExpired as exc:
         raise ValueError('Git 응답 시간 초과') from exc
     if result.returncode:
-        raise ValueError('Git '+args[0]+' 실패 · 저장소와 인증 상태 확인 필요')
+        command = 'push' if args[0]=='-c' and 'push' in args else args[0]
+        help_text = {'commit':'커밋 훅과 인덱스 확인','push':'원격 변경·권한·훅 확인 후 Y로 재개 검토',
+                     'diff':'변경 내용과 공백 오류 확인','ls-remote':'원격 연결과 읽기 권한 확인'}
+        raise ValueError('Git '+command+' 실패 · '+help_text.get(command,'저장소 상태 확인 필요'))
     return result.stdout.decode().rstrip('\n')
 
 
@@ -38,10 +59,17 @@ def require(ok, message):
 
 def snapshot(project, action):
     localrig.local_only()
-    require(action in ('commit','commit-push','push'),'Git 작업 확인 필요')
+    require(action in ('commit','commit-push','push','all-commit','all-commit-push'),'Git 작업 확인 필요')
     require(project in projects.load()[1] and str(Path(project).resolve(strict=True))==project
             and str(Path(git(project,'rev-parse','--show-toplevel')).resolve())==project,
             '등록된 저장소 루트 확인 필요')
+    if action.startswith('all-'):
+        from team_batch import capture
+        return capture(project,action)
+    return repository(project,action)
+
+
+def repository(project, action):
     branch = git(project,'symbolic-ref','--short','HEAD')
     require(git(project,'symbolic-ref','HEAD')=='refs/heads/'+branch,'현재 브랜치 확인 필요')
     head = git(project,'rev-parse','HEAD')
@@ -57,7 +85,7 @@ def snapshot(project, action):
                         for n in names),'민감 파일 포함 가능성 · 직접 검토 필요')
         git(project,'diff','--cached','--check','HEAD','--')
         result.update(files=names,tree=git(project,'write-tree'))
-    if action in ('push','commit-push'):
+    if action in ('push','commit-push','all-commit-push'):
         ref = 'refs/heads/'+branch
         require(git(project,'rev-parse','--symbolic-full-name','@{u}')=='refs/remotes/origin/'+branch,
                 '같은 이름의 origin 추적 브랜치가 필요합니다')
@@ -66,7 +94,7 @@ def snapshot(project, action):
                 and not url.startswith('-') and '::' not in url,'단일 origin 주소 확인 필요')
         base = git(project,'rev-parse','@{u}')
         require(git(project,'merge-base',head,base)==base,'원격 브랜치 분기 확인 필요')
-        require((base==head)==(action=='commit-push'),'기존 미푸시 커밋은 별도 푸시로 처리하세요')
+        require((base==head)==(action!='push'),'기존 미푸시 커밋은 별도 푸시로 처리하세요')
         result.update(remote=hashlib.sha256(url.encode()).hexdigest(),ref=ref,base=base)
         if action=='push':
             commits = git(project,'rev-list',base+'..'+head).splitlines()
@@ -77,12 +105,41 @@ def snapshot(project, action):
     return result
 
 
+def retry_action(task):
+    if task['state']=='git_proposed':
+        return task.get('suggestion')
+    if (task['state']=='git_review' or (task['state'] in ('planning','inbox') and task.get('error'))
+            or (task['state']=='git_check' and not task.get('progress') and 'repos' in (task.get('delivery') or {}))):
+        return intent(task['request']) or task.get('confirmed_scope')
+
+
+def retry(store,task):
+    localrig.local_only()
+    action = retry_action(task)
+    require(action and task.get('unattended',True) and not os.getenv('OPENRIG_SESSION_NAME'),'Dashboard Git 재검토 대상이 아닙니다')
+    spec = snapshot(task['project'],action)
+    return store.save(task,'git_retry',state='inbox',attempt=task['attempt']+1,route='git',
+                      confirmed_scope=action,routing=1,unattended=True,delivery=spec,
+                      review=None,subject=None,reason=None)
+
+
+def resumable(task):
+    return task['state']=='git_check' and bool(task.get('progress')) and 'repos' in (task.get('delivery') or {})
+
+
 def preview(task):
     spec = task['delivery']
     project = task['project']
     require(not os.getenv('OPENRIG_SESSION_NAME'),'로컬 Dashboard에서만 승인 가능합니다')
-    require(task['state']=='git_review' and spec['action']==intent(task['request'])
-            and snapshot(project,spec['action'])==spec,'Git 대상 변경 · 다시 요청하세요')
+    localrig.local_only()
+    require(project in projects.load()[1] and spec['action']==(intent(task['request']) or task.get('confirmed_scope')),
+            '등록 경로 또는 Git 요청 변경')
+    if not resumable(task):
+        require(task['state']=='git_review' and snapshot(project,spec['action'])==spec,
+                'Git 대상 변경 · G로 다시 검토하세요')
+    if 'repos' in spec:
+        from team_batch import describe
+        return describe(task)
     lines = [project,spec['action']+' · '+spec['branch'],spec['head']]
     if 'tree' in spec:
         lines.extend([task['subject'],'스테이징된 파일',*spec['files']])
@@ -100,6 +157,9 @@ def execute(store, task):
     spec = task['delivery']
     project = task['project']
     saved = store.save(task,'git_authorized',state='git_running',git_pid=os.getpid())
+    if 'repos' in spec:
+        from team_batch import deliver
+        return deliver(store,saved)
     head = spec['head']
     try:
         if 'remote' in spec:

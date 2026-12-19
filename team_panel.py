@@ -24,7 +24,7 @@ def task_detail(task, history, labels):
         f"요청 {task['request']}",
         f"완료 기준 {task.get('criteria') or '계획 대기'}",
     ]
-    for name in ('route','scope','escalation','cwd','delivery','subject','unattended', 'phase', 'advice', 'instructions', 'build', 'evidence', 'recommendation', 'checks', 'resources', 'after', 'profiles', 'result', 'feedback',
+    for name in ('route','scope','escalation','cwd','delivery','subject','review','progress','suggestion','unattended', 'phase', 'advice', 'instructions', 'build', 'evidence', 'recommendation', 'checks', 'resources', 'after', 'profiles', 'result', 'feedback',
                  'reason', 'report', 'error'):
         if task.get(name):
             fields.append(f'{name}\n{_json(task[name])}')
@@ -177,9 +177,13 @@ def panel(ui, win, project):
             if not rows:
                 ui.put(win, 4, 1, '등록된 작업 없음', 2)
             ui.put(win, h-4, 1, message, 2)
-            approval = 'Git 검토·승인' if task and task['state']=='git_review' else '추천 승인'
-            ui.put(win, h-3, 1, '↑↓ 선택  Enter 상세  N 접수  C 취소  Y '+approval, 1)
-            ui.put(win, h-2, 1, 'P 실행 프로필  S 성과·추천  R 새로고침  Esc 뒤로', 1)
+            resume = task and team_delivery.resumable(task)
+            approval = {'git_review':'  Y Git 검토·승인','recommendation':'  Y 추천 승인'}
+            suffix = '  Y Git 재개 검토' if resume else approval.get(task['state'] if task else '','')
+            ui.put(win, h-3, 1, '↑↓ 선택  Enter 상세  N 접수  C 취소'+suffix, 1)
+            retry = team_delivery.retry_action(task) if task else None
+            hint = 'G Git 재검토  ' if retry else ''
+            ui.put(win, h-2, 1, hint+'P 실행 프로필  S 성과·추천  R 새로고침  Esc 뒤로', 1)
             win.refresh()
             win.timeout(3000)
             try:
@@ -196,7 +200,13 @@ def panel(ui, win, project):
                 if key in ('\n', '\r', c.KEY_ENTER) and task:
                     ui.ask(win, '작업 상세', task_detail(task, ledger.history(task['id']), tm.LABEL),
                            mode='detail')
-                elif key in ('y','Y') and task and task['state']=='git_review':
+                elif key in ('g','G') and retry:
+                    scope = '모든 변경 및 하위 저장소 · 미추적 파일 포함' if retry.startswith('all-') else '기존 Git 대상'
+                    if ui.ask(win,'Git 재검토 요청 · 실행은 검토 후 별도 승인',
+                              '\n'.join([task['project'],task['request'],retry,scope])):
+                        team_delivery.retry(ledger,task)
+                        message='새 검토 요청 등록 · 기존 실행 승인 없음'
+                elif key in ('y','Y') and task and (resume or task['state']=='git_review'):
                     summary = team_delivery.preview(task)
                     if ui.ask(win,'Git 실행 승인 · 표시된 대상에만 적용',summary,mode='git'):
                         done = team_delivery.execute(ledger,task)
