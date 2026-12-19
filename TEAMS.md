@@ -114,3 +114,33 @@ root="$HOME/.local/state/openrig-dashboard/teams/master"
 python3 team_profiles.py --root "$root" timings '{"task_id":"TASK_ID"}'
 python3 team_profiles.py --root "$root" followup '{"task_id":"TASK_ID","proof":"검증 기록 경로","omission":false,"regression":false,"rollback":false,"serious_defect":false}'
 ```
+
+## macOS 로그인 복구
+
+GitHub 설치본의 검증된 서비스 진입점과 기존 인증 데몬 시작 도구를 사용하는 Mac 전용입니다. 무인 Master를 이미 활성화한 계정에서만 사용하세요. 데몬과 Kernel의 준비를 확인하고, 이전 부팅에서 실행 중이던 Master와 미완료 작업의 기존 좌석만 복원합니다. 작업을 새로 등록하거나 명령을 재전송하지 않습니다. 수동 중지한 좌석과 보관한 팀은 유지합니다.
+
+최초 등록 전에 같은 이름의 파일과 서비스가 없는지 확인합니다. 서비스 진입점은 기동 시 Herdr가 관리하는 공식 GitHub 설치본을 검증하고 그 버전의 복구 로직을 불러옵니다.
+
+```sh
+install -m 600 login_entry.py "$HOME/.config/openrig-dashboard/login_entry.py"
+agent="$HOME/Library/LaunchAgents/local.openrig.dashboard.login.plist"
+python3 team_service.py --login > "$agent"
+plutil -lint "$agent" && launchctl bootstrap "gui/$(id -u)" "$agent"
+```
+
+로그인 후 실패 시 launchd가 30초 간격으로 재시도합니다. 같은 부팅에서 최대 20회 확인하며, 응답이 불확실한 좌석은 재실행하지 않습니다. 완료 시 프로세스가 종료되는 것이 정상입니다. 상태는 `~/.local/state/openrig-dashboard/teams/login-recovery.json`과 `~/Library/Logs/local.openrig.dashboard.login.*.log`에서 확인합니다. 복원 보류 시 Dashboard M의 복구 메뉴를 사용하세요. 자동 복구만 해제하려면 `launchctl bootout "gui/$(id -u)" "$agent"` 실행 후 해당 plist를 LaunchAgents 밖으로 옮기세요.
+
+## Ubuntu 부팅 복구
+
+기존 openrig-daemon.service, rig-leads.service와 openrig-dashboard-teams.service를 사용하는 호스트에서는 로그인 복구를 팀 관리자의 시작 전 단계로 연결합니다. 기존 팀 관리 서비스의 Restart=on-failure와 RestartSec=30s를 사용합니다. 진행 중인 작업이 없는지 확인하고 설정을 백업한 뒤 최초 등록합니다.
+
+```sh
+install -m 600 login_entry.py "$HOME/.config/openrig-dashboard/login_entry.py"
+dir="$HOME/.config/systemd/user/openrig-dashboard-teams.service.d"
+mkdir -p "$dir"
+python3 team_service.py --login > "$dir/30-login.conf"
+systemctl --user daemon-reload
+systemctl --user restart openrig-dashboard-teams.service
+```
+
+복원은 기존 Lead 관리기와 잠금을 공유합니다. 수동 중지한 좌석은 그대로 두며 현재 부팅에서 이미 확인한 대화는 다시 실행하지 않습니다. 해제할 때는 추가한 30-login.conf만 제거한 후 daemon-reload를 실행합니다.
