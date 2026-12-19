@@ -1271,7 +1271,7 @@ def main(win):
                     if not project:
                         raise Notice('P에서 프로젝트를 선택하세요')
                     body=ask(win,'작업 입력  →  Master Lead',mode='assignment')
-                    if body and ask(win,'Master Lead 작업 등록',projects.task(project,body),mode='assignment'):
+                    if body and ask(win,'Master Lead 작업 등록',projects.task(project,body)+tm.team_contract.notice(body),mode='assignment'):
                         ledger=tm.Ledger()
                         try:
                             msg='등록됨 · '+ledger.request(project,uuid.uuid4().hex,body)['id']

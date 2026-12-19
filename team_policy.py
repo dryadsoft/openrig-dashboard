@@ -84,9 +84,23 @@ def message(task, phase, instruction, response, **details):
 def plan_body(task):
     if task.get('delivery'):
         spec = task['delivery']
+        if task.get('contract'):
+            return message(task,'plan','Read-only preflight. Check the brief, handoff, matching verified Run, '
+                           'project policy and all changed files. If only the required done-contract is missing, '
+                           'request one isolated Build writer using this response. Do not write, commit or push. '
+                           'If additional blockers exist return blocked with the reason.',
+                           dict(repair='done-contract',digest=spec['digest'],proof='observed evidence'),
+                           project=task['project'],snapshot=spec,contract=task['contract'])
         if 'repos' in spec:
+            extra = ''
+            checks = list(spec['checks'])
+            if task.get('contract_added'):
+                extra = ('Re-review the new done-contract against the original Run. Run docs:verify and '
+                         'scope:audit on this updated scope, verify the document and include it in groups. '
+                         'Do not reuse old docs or scope checks. ')
+                checks = sorted(set(checks)|{'done-contract','docs:verify','scope:audit'})
             return message(task,'plan',
-                'Your ONLY task is a read-only review. The host handles staging, commit and push '
+                extra+'Your ONLY task is a read-only review. The host handles staging, commit and push '
                 'separately after human approval. Do not execute these operations or access the network. '
                 'Confirm the request covers all changes and matches snapshot.action. Inspect staged, '
                 'unstaged and untracked files in each repo, including child links. Read applicable AGENTS.md. '
@@ -95,7 +109,7 @@ def plan_body(task):
                 'Group files by logical change within each repo. Separate docs and code where possible. '
                 'Cover each files and links key exactly once, relative to its repo. Never include commands.',
                 dict(digest=spec['digest'],groups=[dict(repo='.',subject='short subject',files=['relative path'])],
-                     checks={key:dict(status='PASS',proof='actual evidence') for key in spec['checks']}),
+                     checks={key:dict(status='PASS',proof='actual evidence') for key in checks}),
                 project=task['project'],snapshot=spec)
         return message(task,'plan','Read-only Git review. Do not commit, push or make network requests. '
                        'Inspect the exact staged diff for commit or the listed existing commits for push. '
@@ -159,6 +173,20 @@ def validate_plan(result):
 
 
 def work(task, phase):
+    if task.get('route')=='contract':
+        from team_contract import FIELDS
+        context = dict(project=task['project'],contract=task['contract'])
+        if phase=='build':
+            return message(task,phase,'Draft one done-contract in Korean as plain JSON fields only. '
+                           'Read the named brief, handoff and Run in project. Use observed evidence, '
+                           'include unverified limits and rollback steps. No markup, credentials or paths. '
+                           'Do not modify files or run Git delivery. If evidence is missing return blocked.',
+                           {field:'plain text' for field in FIELDS},**context)
+        return message(task,phase,'Independently compare the draft with the brief, handoff, template, '
+                       'verification and closure. Reject unsupported claims or sensitive data. '
+                       'Approval only permits creating this one document, never commit or push.',
+                       dict(verdict='approve or reject',digest=task['frozen'],reason='evidence'),
+                       draft=task['draft'],**context)
     info = dict(criteria=task['criteria'], checks=task['checks'], feedback=task.get('feedback'))
     if phase=='verdict' and task.get('route') in ('doc','solo'):
         return message(task,phase,'Review the actual worktree diff independently. Run all required checks '

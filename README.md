@@ -4,7 +4,7 @@
 
 # OpenRig Dashboard
 
-**Linux 및 Mac 지원** · Herdr TUI · v2.16.1
+**Linux 및 Mac 지원** · Herdr TUI · v2.16.2
 
 무인 서비스에서 Q 또는 T → N으로 접수하면 Master가 직접 답변, 문서 수정, Build 단독 작업, 독립 팀을 선택합니다. 전체 파일은 `변경된파일 모두 commit push 진행해`로 요청하세요. T에서 G로 재검토하고 Y로 승인합니다. [작업 분류와 Git 승인](TEAMS.md#master-작업-분류)
 

@@ -117,9 +117,12 @@ def retry(store,task):
     localrig.local_only()
     action = retry_action(task)
     require(action and task.get('unattended',True) and not os.getenv('OPENRIG_SESSION_NAME'),'Dashboard Git 재검토 대상이 아닙니다')
+    import team_contract
     spec = snapshot(task['project'],action)
+    contract = team_contract.candidate(task['project'],spec)
+    require(not (contract and task.get('repair_started')),'완료 문서 재생성 차단 · 직접 확인 필요')
     return store.save(task,'git_retry',state='inbox',attempt=task['attempt']+1,route='git',
-                      confirmed_scope=action,routing=1,unattended=True,delivery=spec,
+                      contract=contract,confirmed_scope=action,routing=1,unattended=True,delivery=spec,
                       review=None,subject=None,reason=None)
 
 
@@ -134,6 +137,9 @@ def preview(task):
     localrig.local_only()
     require(project in projects.load()[1] and spec['action']==(intent(task['request']) or task.get('confirmed_scope')),
             '등록 경로 또는 Git 요청 변경')
+    if task.get('contract_added') and not resumable(task):
+        import team_contract
+        team_contract.verify_added(task)
     if not resumable(task):
         require(task['state']=='git_review' and snapshot(project,spec['action'])==spec,
                 'Git 대상 변경 · G로 다시 검토하세요')

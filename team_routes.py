@@ -6,7 +6,7 @@ import re
 
 import team_workspace as workspace
 
-LABELS = {'answer':'Master 답변','doc':'Master 문서 수정','solo':'Build 1명 + Master 검증',
+LABELS = {'contract':'완료 문서 보완','answer':'Master 답변','doc':'Master 문서 수정','solo':'Build 1명 + Master 검증',
           'team':'독립 팀','git':'Master Git 검토'}
 
 PLAN = """Choose the smallest safe route. Default route team, including UI, secrets, permissions,

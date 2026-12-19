@@ -10,6 +10,7 @@ import uuid
 import team_profiles
 import team_routes
 import team_delivery
+import team_contract
 
 
 def _json(value):
@@ -24,7 +25,7 @@ def task_detail(task, history, labels):
         f"요청 {task['request']}",
         f"완료 기준 {task.get('criteria') or '계획 대기'}",
     ]
-    for name in ('route','scope','escalation','cwd','delivery','subject','review','progress','suggestion','unattended', 'phase', 'advice', 'instructions', 'build', 'evidence', 'recommendation', 'checks', 'resources', 'after', 'profiles', 'result', 'feedback',
+    for name in ('route','scope','escalation','cwd','contract','contract_added','approval','delivery','subject','review','progress','suggestion','unattended', 'phase', 'advice', 'instructions', 'build', 'evidence', 'recommendation', 'checks', 'resources', 'after', 'profiles', 'result', 'feedback',
                  'reason', 'report', 'error'):
         if task.get(name):
             fields.append(f'{name}\n{_json(task[name])}')
@@ -202,6 +203,8 @@ def panel(ui, win, project):
                            mode='detail')
                 elif key in ('g','G') and retry:
                     scope = '모든 변경 및 하위 저장소 · 미추적 파일 포함' if retry.startswith('all-') else '기존 Git 대상'
+                    if retry=='all-commit-push':
+                        scope += team_contract.NOTICE
                     if ui.ask(win,'Git 재검토 요청 · 실행은 검토 후 별도 승인',
                               '\n'.join([task['project'],task['request'],retry,scope])):
                         team_delivery.retry(ledger,task)
@@ -222,7 +225,7 @@ def panel(ui, win, project):
                         raise ValueError('P 메뉴에서 프로젝트를 먼저 선택하세요')
                     body = ui.read_line(win, 'Master Lead 작업 요청', require_text=True)
                     waiting = '' if enabled else '\n서비스 비활성 · 접수 후 서비스 시작 대기'
-                    if body and ui.ask(win, '작업 등록 확인', f'{project}\n\n{body}{waiting}'):
+                    if body and ui.ask(win, '작업 등록 확인', f'{project}\n\n{body}{waiting}'+team_contract.notice(body)):
                         new = ledger.request(project, str(uuid.uuid4()), body)
                         message = f"작업 등록됨 · {new['id']}"
                 elif key in ('c', 'C') and task:
