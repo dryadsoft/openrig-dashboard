@@ -103,3 +103,27 @@ class Progress(unittest.TestCase):
         self.assertIn('중복 요청 정리',self.tick(1002))
         self.assertIsNone(self.tick(1400))
         self.assertEqual(progress.report(self.store,['/demo/app-factory'],tm.LABEL),'진행 중인 작업 없음')
+
+    def test_activity_refresh_does_not_reset_phase_or_spam(self):
+        def sample(at, tool=None, testing=False):
+            self.display.reset_mock()
+            with patch('team_progress.time.time',return_value=at), patch(
+                    'team_activity.observe',return_value=(tool,testing)):
+                progress.notify(self.store,tm.MASTER_SEAT,tm.LABEL,{})
+                return progress.report(self.store,['/demo/app-factory'],tm.LABEL)
+        sample(1000)
+        self.assertIn('정체 의심',sample(1600))
+        self.assertIn('마지막 활동 39초 전',sample(1960,1921))
+        self.display.assert_called_once()
+        self.assertIn('단계 경과 16분',sample(1965,1964))
+        self.display.assert_not_called()
+        self.assertIn('마지막 활동 2초 전',sample(1966))
+        self.assertIn('10분간 활동 미확인',sample(2564))
+        self.assertIn('검사 실행 중',sample(2565,testing=True))
+        self.assertIn('검사 실행 중',sample(3565,testing=True))
+        with patch('team_progress.time.time',return_value=4200):
+            self.assertIn('정체 의심',progress.report(self.store,['/demo/app-factory'],tm.LABEL))
+        self.tasks[0].update(attempt=2,updated=3566)
+        self.assertIn('활동 기록 없음',sample(3566))
+        self.tasks[0].update(error='private')
+        self.assertIn('🔴 확인 필요',sample(3567,testing=True))

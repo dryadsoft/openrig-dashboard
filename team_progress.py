@@ -1,9 +1,11 @@
 """Local Master progress reports. No agent turns, queue writes or task mutations."""
+from functools import lru_cache
 import hashlib
 import json
 from pathlib import Path
 import time
 
+import team_activity
 import team_chat
 import team_panel
 
@@ -17,7 +19,7 @@ def project(task):
     return ''.join(c for c in Path(task['project']).name if c.isprintable())[:48]
 
 
-def snapshot(task, previous, now, labels):
+def snapshot(task, previous, now, labels, inventories=None, testers=None):
     state = task['state']
     phase = task.get('phase') if state=='running' else None
     attempt = task.get('attempt',1)
@@ -25,6 +27,17 @@ def snapshot(task, previous, now, labels):
     if task.get('qa_retry'):
         key.append(task['qa_retry']['round'])
     since = previous['since'] if previous and previous['key']==key else min(now,task['updated'])
+    prior = previous if previous and previous['key']==key else {}
+    activity = prior.get('activity')
+    testing = prior.get('testing')
+    if phase and inventories is not None:
+        at, running = team_activity.observe(task,inventories.get(task.get('name'),{}),since,now,testers)
+        testing = now if running else None
+        activity = max(activity or 0,at or 0,testing or 0) or None
+    if testing and not 0<=now-testing<120:
+        testing = None
+    if activity and not since<=activity<=now:
+        activity = None
     label = PHASE.get(phase,labels.get(state,state))
     if phase=='checks' and task.get('qa_retry'):
         label = 'QA 재검증'
@@ -45,17 +58,22 @@ def snapshot(task, previous, now, labels):
         label = '승인 대기'
     elif error or state in ('interrupted','contract_hold','git_check'):
         label += ' 보류'
-    elif now-since>=STALLED:
+    elif testing:
+        label += ' · 검사 실행 중'
+    elif now-(activity or since)>=STALLED:
         label += ' 정체 의심'
     # Never persist or display raw worker text in a terminal notification.
     if error=='필수 검사 목록 불일치':
         label += ' · 검사 목록 불일치'
-    return dict(key=key,since=since,label=label,error=hashlib.sha256(error.encode()).hexdigest() if error else '')
+    return dict(key=key,since=since,label=label,activity=activity,testing=testing,error=hashlib.sha256(error.encode()).hexdigest() if error else '')
 
 
-def summary(store, labels, now):
+def summary(store, labels, now, inventories=None):
     row = store.db.execute('SELECT at,data FROM progress_reports ORDER BY seq DESC LIMIT 1').fetchone()
     last, old = (row[0],json.loads(row[1])) if row else (0,{})
+    sample = store.db.execute('SELECT data FROM progress_sample WHERE singleton=1').fetchone()
+    previous = json.loads(sample[0]) if sample else old
+    testers = lru_cache(maxsize=1)(team_activity.testing_parents)
     active, changes, tasks = {}, {}, {}
     for task in store.rows():
         if not task.get('chat_origin'):
@@ -64,17 +82,25 @@ def summary(store, labels, now):
         if task['state'] in FINISHED and key not in old:
             continue
         tasks[key] = task
-        item = snapshot(task,old.get(key),now,labels)
+        item = snapshot(task,previous.get(key),now,labels,inventories,testers)
         if task['state'] not in FINISHED:
             active[key] = item
-        if item!=old.get(key):
+        # Timing changes and short test runs belong in the digest, not a new alert.
+        before = old.get(key,{})
+        if (any(item[k]!=before.get(k) for k in ('key','error')) or
+                item['label'].removesuffix(' · 검사 실행 중')!=before.get('label','').removesuffix(' · 검사 실행 중')):
             changes[key] = item
     return last,active,changes,tasks
 
 
-def notify(store, seat, labels):
+def notify(store, seat, labels, inventories=None):
     now = time.time()
-    last,active,changes,tasks = summary(store,labels,now)
+    last,active,changes,tasks = summary(store,labels,now,inventories)
+    if active or changes:
+        with store.db:
+            store.db.execute('''INSERT INTO progress_sample VALUES (1,?)
+                             ON CONFLICT(singleton) DO UPDATE SET data=excluded.data
+                             WHERE data<>excluded.data''',(json.dumps(active),))
     if not changes and (not active or 0<=now-last<INTERVAL):
         return
     with store.db:
@@ -105,6 +131,8 @@ def notify(store, seat, labels):
             short = '오류' if item['error'] else '보류'
         elif '정체' in short:
             short = '정체 의심'
+        elif item['label'].endswith('검사 실행 중'):
+            short = '검사 실행 중'
         name = project(tasks[key])
         if len(name)>11:
             name = name.removeprefix('app-').removesuffix('-server')
@@ -133,6 +161,19 @@ def report(store, paths, labels, history=False):
         if key in visible:
             elapsed = max(0,int((now-item['since'])/60))
             lines.append(f"{project(visible[key])} · {key}\n  {item['label']} · 단계 경과 {elapsed}분")
+            if item['error'] or '보류' in item['label'] or item['label']=='승인 대기':
+                lines.append('  🔴 확인 필요')
+            elif '정체 의심' in item['label']:
+                minutes = int((now-(item['activity'] or item['since']))/60)
+                lines.append(f'  🟡 {minutes}분간 활동 미확인')
+            elif item['testing']:
+                lines.append('  🔵 검사 프로세스 실행 확인')
+            elif item['activity']:
+                age = int(now-item['activity'])
+                ago = f'{age}초' if age<60 else f'{age//60}분'
+                lines.append(f'  🟢 마지막 활동 {ago} 전')
+            elif item['key'][1]:
+                lines.append('  활동 기록 없음')
             if visible[key].get('qa_retry') and visible[key]['state']=='interrupted':
                 detail = visible[key].get('error','').removeprefix('QA 재검증 보류 · ')
                 if detail:

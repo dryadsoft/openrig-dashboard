@@ -152,6 +152,8 @@ class Ledger:
         team_lessons.init(self.db)
         self.db.executescript("""
         CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, data TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS progress_sample(
+          singleton INTEGER PRIMARY KEY CHECK(singleton=1), data TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS progress_reports(
           seq INTEGER PRIMARY KEY, at REAL, data TEXT, changes TEXT);
         CREATE TABLE IF NOT EXISTS git_notices(
@@ -927,6 +929,8 @@ class Manager:
                         approved_lessons=team_lessons.approvals(t,data))
 
     def tick(self):
+        if isinstance(self.rig,Rig):
+            self.rig.progress_rows.clear()
         require(self.rig.status(MASTER)=='ready', 'Master 실행 상태 확인 필요')
         if getattr(self.rig,'unattended',False):
             self.verify_role(MASTER,'master')
@@ -959,7 +963,7 @@ class Manager:
             if isinstance(self.rig,Rig) and self.store.root==ROOT:
                 try:
                     import team_progress
-                    team_progress.notify(self.store,MASTER_SEAT,LABEL)
+                    team_progress.notify(self.store,MASTER_SEAT,LABEL,self.rig.progress_rows)
                 except Exception as exc:
                     print('진행 알림 보류 · '+type(exc).__name__,file=sys.stderr,flush=True)
             try:

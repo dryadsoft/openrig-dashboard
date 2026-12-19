@@ -62,6 +62,7 @@ def check_children(pid):
 class Rig:
     def __init__(self, root, unattended=None):
         self.root = Path(root).resolve()
+        self.progress_rows = {}
         self.unattended = unattended
         if unattended is None:
             owner = self.root/'team-master'/'owner.json'
@@ -150,11 +151,13 @@ class Rig:
         return rigs[0], by_role
 
     def status(self, name):
+        self.progress_rows.pop(name, None)
         try:
             state = self._state(name) if (self._dir(name) / 'owner.json').exists() else {}
             rig, rows = self._inventory(name, state)
             if not rig:
                 return 'absent'
+            self.progress_rows[name] = rows
             leader = (rows['build'] if 'build' in state['launched'] and 'lead' not in state['launched']
                       else rows.get('lead') or rows['master'])
             if not state['launched'] and leader['sessionStatus'] is None:
