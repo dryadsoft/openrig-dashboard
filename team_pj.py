@@ -165,6 +165,8 @@ def chat_command(text):
         return 'request '+text
     if PLAN_FOLLOWUP.fullmatch(text):
         return 'request '+text
+    if text.rstrip('.!?？') in ('작업 어디까지','작업 어디까지 했어','작업 어디까','전체 진행 상황 알려줘'):
+        return 'progress'
     if text in team_chat.PENDING:
         return 'pending'
     if text in ('결과 알려줘','작업 결과 알려줘'):
@@ -196,7 +198,7 @@ def handle(store, session, turn, prompt, *, client='codex', verified=False):
     raw = projects._read(state_file)
     state = projects._object(raw,{})
     pending = state.get('menu')
-    if implicit and not state.get('path') and not pending:
+    if implicit and implicit!='progress' and not state.get('path') and not pending:
         return None
     if reply and not pending:
         return None
@@ -228,6 +230,9 @@ def handle(store, session, turn, prompt, *, client='codex', verified=False):
         return result if client=='codex' else result.replace('선택하려면 $pj','선택하려면 /pj')
 
     arg = (command.group(1) or '').strip() if command else (implicit or text)
+    if verified and arg in ('progress','history'):
+        import team_progress
+        return team_progress.report(store,paths,tm.LABEL,history=arg=='history')
     if reply:
         if text=='cancel':
             save(path=current)

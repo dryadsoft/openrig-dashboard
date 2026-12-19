@@ -137,9 +137,8 @@ class Chat(unittest.TestCase):
         self.assertTrue(self.store.rows()[0]['ops_approved'])
 
     def test_notification_is_literal(self):
-        task = dict(chat_origin=True,state='tool_review',project=str(self.project),id='example')
         with patch('team_chat.subprocess.check_output',return_value='tty1\n'), patch('team_chat.subprocess.run') as run:
-            team_chat.notify(task,tm.MASTER_SEAT)
+            team_chat.display(tm.MASTER_SEAT,'$pj review example')
             cmd = run.call_args.args[0]
             self.assertEqual(cmd[:3],['tmux','display-message','-l'])
             self.assertIn('tty1',cmd)

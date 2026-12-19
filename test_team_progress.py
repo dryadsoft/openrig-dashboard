@@ -1,0 +1,95 @@
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import team_manager as tm
+import team_progress as progress
+import team_pj
+
+
+class Progress(unittest.TestCase):
+    def setUp(self):
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.store = tm.Ledger(root.name)
+        self.addCleanup(self.store.db.close)
+        display = patch('team_chat.display')
+        self.display = display.start()
+        self.addCleanup(display.stop)
+        self.tasks = [dict(id='abcdef1234567890',project='/demo/app-factory',state='running',
+                           phase='build',updated=1000,chat_origin=True,attempt=1)]
+        self.store.rows = lambda: self.tasks
+
+    def tick(self,now):
+        self.display.reset_mock()
+        with patch('team_progress.time.time',return_value=now):
+            progress.notify(self.store,tm.MASTER_SEAT,tm.LABEL)
+        if self.display.called:
+            self.display.assert_called_once()
+            return self.display.call_args.args[1]
+
+    def test_interval_restart_stall_rework_and_idle(self):
+        self.assertIn('구현',self.tick(1000))
+        self.assertIsNone(self.tick(1299))
+        self.assertIn('구현',self.tick(1300))
+        self.tasks[0]['updated'] = 1590
+        self.assertIn('정체 의심',self.tick(1600))
+        self.assertIsNone(self.tick(1601))
+        self.tasks[0].update(phase='checks',updated=1602)
+        self.assertIn('리뷰·QA',self.tick(1602))
+        self.tasks[0].update(attempt=2,phase='build',updated=1603)
+        self.assertIn('2차 구현',self.tick(1603))
+        self.tasks[0].update(state='archived')
+        self.assertIn('완료',self.tick(1604))
+        self.assertIsNone(self.tick(2000))
+        self.assertIsNone(self.tick(2600))
+
+    def test_error_approval_and_privacy(self):
+        self.tasks.append(dict(self.tasks[0],id='hidden',project='/hidden',chat_origin=False))
+        self.tasks[0].update(error='SECRET DATA')
+        self.assertIn('오류',self.tick(1000))
+        self.assertIsNone(self.tick(1001))
+        self.tasks[0].update(error='필수 검사 목록 불일치')
+        self.assertIn('오류',self.tick(1002))
+        self.assertIn('목록 불일치',progress.report(self.store,['/demo/app-factory'],tm.LABEL))
+        self.tasks[0].update(state='tool_review',error='')
+        self.assertIn('승인 대기',self.tick(1003))
+        saved = str(self.store.db.execute('SELECT * FROM progress_reports').fetchall())
+        for term in ('SECRET DATA','hidden','/demo'):
+            self.assertNotIn(term,saved)
+
+    def test_history_scope_and_no_model_query(self):
+        self.tasks.append(dict(self.tasks[0],id='second',project='/demo/app-analytics-server',phase='checks'))
+        msg = self.tick(1000)
+        self.assertIn('리뷰·QA',msg)
+        self.assertIn('구현',msg)
+        with patch('team_pj.projects.Catalog'), patch('team_pj.catalog_rows',
+                return_value=[dict(path='/demo/app-factory',label='app-factory')]):
+            for text in ('$pj progress','작업 어디까','작업 어디까지 했어?','$pj history'):
+                self.assertTrue(team_pj.candidate(text,'codex'))
+                answer = team_pj.handle(self.store,'test','1',text,verified=True)
+                self.assertIn('app-factory',answer)
+                self.assertNotIn('analytics',answer)
+            self.assertIsNone(team_pj.handle(self.store,'test','1','작업 어디까'))
+        self.assertEqual(self.store.db.execute('SELECT count(*) FROM tasks').fetchone()[0],0)
+
+    def test_duplicate_app_alerts_do_not_hide_related_team(self):
+        self.tasks[0]['error'] = 'failure'
+        self.tasks.append(dict(self.tasks[0],id='second'))
+        self.tasks.append(dict(self.tasks[0],id='third',project='/demo/app-analytics-server',error=''))
+        for at in (1000,1300):
+            message = self.tick(at)
+            self.assertIn('analytics 구현',message)
+            self.assertIn('app-factory 오류',message)
+            self.assertIn('+1',message)
+
+    def test_restart_no_repeat_and_history_limit(self):
+        self.tick(1000)
+        other = tm.Ledger(self.store.root)
+        self.addCleanup(other.db.close)
+        other.rows = self.store.rows
+        self.store = other
+        self.assertIsNone(self.tick(1005))
+        for i in range(1,103):
+            self.tick(1000+i*300)
+        self.assertEqual(other.db.execute('SELECT count(*) FROM progress_reports').fetchone()[0],100)

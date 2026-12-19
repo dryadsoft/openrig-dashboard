@@ -112,6 +112,8 @@ class Ledger:
         team_lessons.init(self.db)
         self.db.executescript("""
         CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, data TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS progress_reports(
+          seq INTEGER PRIMARY KEY, at REAL, data TEXT, changes TEXT);
         CREATE TABLE IF NOT EXISTS git_notices(
           id TEXT PRIMARY KEY, version INTEGER, retries INTEGER DEFAULT 0, due REAL DEFAULT 0, sent INTEGER DEFAULT 0);
         CREATE TABLE IF NOT EXISTS chat_replies(turn TEXT PRIMARY KEY);
@@ -825,13 +827,14 @@ class Manager:
                     self.store.save(current,'git_hold',state='git_check',git_consent=None,git_hold=True,error=detail[:250])
                 elif not current.get('chat_decision') and not t.get('chat_decision') and current['error']!=detail:
                     self.store.save(current,'wait',error=detail[:250])
-            if t.get('chat_origin') and isinstance(self.rig,Rig):
-                current = self.store.get(t['id'])
-                if current['state']!=t['state'] or current.get('error')!=t.get('error'):
-                    import team_chat
-                    team_chat.notify(current,MASTER_SEAT)
 
         if getattr(self.rig,'unattended',False) and not os.getenv('OPENRIG_SESSION_NAME'):
+            if isinstance(self.rig,Rig) and self.store.root==ROOT:
+                try:
+                    import team_progress
+                    team_progress.notify(self.store,MASTER_SEAT,LABEL)
+                except Exception as exc:
+                    print('진행 알림 보류 · '+type(exc).__name__,file=sys.stderr,flush=True)
             try:
                 self.send_git_notice()
             except Exception as exc:

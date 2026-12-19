@@ -125,19 +125,8 @@ def apply(store,task):
     return team_panel.respond(Dialog(True),None,store,task)
 
 
-def notify(task,seat):
+def display(seat,label):
     """Literal transient notification only, never keystrokes or an agent message."""
-    if not task.get('chat_origin'):
-        return
-    if task['state']=='archived':
-        result = '완료 '+str(task.get('frozen') or '')[:10]
-    elif task.get('error') or task['state'] in ('interrupted','contract_hold','git_check'):
-        result = '보류 · $pj status'
-    elif team_panel.needs_reply(task):
-        result = '승인 대기 · $pj review '+task['id']
-    else:
-        return
-    label = 'OpenRig · '+Path(task['project']).name+' · '+task['id']+' · '+result
     try:
         clients = subprocess.check_output(['tmux','list-clients','-t','='+seat,'-F','#{client_name}'],
                                           text=True,timeout=2,stderr=subprocess.DEVNULL)
