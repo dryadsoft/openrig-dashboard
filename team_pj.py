@@ -226,6 +226,10 @@ def handle(store, session, turn, prompt, *, client='codex', verified=False):
             return skill_list(current,client)
         if arg=='status':
             tasks = [t for t in store.rows() if t['project']==current]
+            if verified and text in ('결과 알려줘','작업 결과 알려줘') and tasks:
+                latest = max(tasks,key=lambda t:t['updated'])
+                if latest.get('route')=='git' and latest['state']=='archived' and latest.get('delivery'):
+                    return team_chat.git_result(latest)
             if client in ('agy','claude'):
                 return '\n'.join(t['id']+' · '+tm.LABEL.get(t['state'],t['state'])
                                  for t in tasks[-10:]) or '등록된 작업 없음'

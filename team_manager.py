@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import shlex
 import sqlite3
+import subprocess
 import sys
 import time
 
@@ -111,6 +112,8 @@ class Ledger:
         team_lessons.init(self.db)
         self.db.executescript("""
         CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, data TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS git_notices(
+          id TEXT PRIMARY KEY, version INTEGER, retries INTEGER DEFAULT 0, due REAL DEFAULT 0, sent INTEGER DEFAULT 0);
         CREATE TABLE IF NOT EXISTS chat_replies(turn TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS history(seq INTEGER PRIMARY KEY, id TEXT, at REAL,
           action TEXT, data TEXT);
@@ -147,6 +150,12 @@ class Ledger:
                 self.db.execute('INSERT INTO tasks VALUES (?,?)', (t['id'], encode(new)))
             self.db.execute('INSERT INTO history(id,at,action,data) VALUES (?,?,?,?)',
                             (t['id'], new['updated'], action, encode(changes)))
+            # Persist the notification in the same transaction as the host outcome.
+            if new.get('chat_origin') and new.get('unattended') and (
+                    (action=='stopped' and t.get('state')=='git_running' and new['state']=='archived')
+                    or action in ('git_uncertain','git_hold','contract_hold')):
+                self.db.execute('INSERT OR REPLACE INTO git_notices(id,version) VALUES (?,?)',
+                                (t['id'],new['version']))
             if action=='reject':
                 team_lessons.archive(self.db,t)
             if action=='stopped' and new['state']=='archived':
@@ -791,6 +800,50 @@ class Manager:
                 if current['state']!=t['state'] or current.get('error')!=t.get('error'):
                     import team_chat
                     team_chat.notify(current,MASTER_SEAT)
+
+        if getattr(self.rig,'unattended',False) and not os.getenv('OPENRIG_SESSION_NAME'):
+            try:
+                self.send_git_notice()
+            except Exception as exc:
+                # A queue outage must not change a Git receipt or stall unrelated tasks.
+                print('Master 결과 전달 보류 · '+type(exc).__name__,file=sys.stderr,flush=True)
+
+    def send_git_notice(self):
+        db = self.store.db
+        row = db.execute('SELECT id,version,retries,sent FROM git_notices WHERE due<=? ORDER BY due,rowid LIMIT 1',
+                         (time.time(),)).fetchone()
+        if not row:
+            return
+        import team_chat
+        key,version,retries,sent = row
+        task = self.store.get(key)
+        if task['version']==version:
+            if isinstance(self.rig,Rig) and 'master' in self.rig._state(MASTER).get('agy',{}):
+                return
+            body = team_chat.result_message(task)
+            qid = queue_id(task,'final-'+str(version))
+            # A crash after create may leave an existing queue item. Reconcile before retrying.
+            with db:
+                db.execute('UPDATE git_notices SET retries=retries+1,due=? WHERE id=? AND version=?',
+                           (time.time()+min(600,30*2**min(retries,5)),key,version))
+            existing = None
+            if retries:
+                try:
+                    existing = receipt(qid)
+                except subprocess.CalledProcessError:
+                    if sent:
+                        raise
+            if existing is None:
+                self.deliver(MASTER,'master',qid,body)
+                with db:
+                    db.execute('UPDATE git_notices SET sent=1 WHERE id=? AND version=?',(key,version))
+                return
+            ack = team_policy.response(existing,qid,MASTER_SEAT,body)
+            if ack is None:
+                return
+            require(ack==body['response'],'Master 결과 수신 확인 불일치')
+        with db:
+            db.execute('DELETE FROM git_notices WHERE id=? AND version=?',(key,version))
 
     def service(self, once=False):
         with (self.store.root/'manager.lock').open('a') as lock:

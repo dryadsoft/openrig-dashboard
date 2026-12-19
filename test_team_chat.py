@@ -1,4 +1,6 @@
+import json
 import os
+import subprocess
 import unittest
 from unittest.mock import patch, Mock
 
@@ -51,6 +53,15 @@ class Chat(unittest.TestCase):
         self.assertEqual(self.git('rev-parse','HEAD:apps/child'),self.git('-C','apps/child','rev-parse','@{u}'))
         self.assertEqual(self.git('rev-parse','@{u}'),self.current()['frozen'])
         self.assertIn(self.key,self.say('결과 알려줘'))
+        notice, = [job for key,job in self.jobs.items() if '-final-' in key]
+        self.assertEqual(notice['destinationSession'],tm.MASTER_SEAT)
+        body = json.loads(notice['body'])
+        self.assertEqual(body['phase'],'final')
+        self.assertEqual(body['result'],self.say('결과 알려줘'))
+        self.assertIn('원격 확인 · apps/child',body['result'])
+        self.assertIn(self.current()['frozen'][:12],body['result'])
+        self.assertNotIn('request',body)
+        self.assertIsNone(pj.candidate(body['result'],'codex'))
 
     def test_explicit_all_git_skill_without_project_install(self):
         self.git('add','item')
@@ -156,3 +167,79 @@ class Chat(unittest.TestCase):
         self.say('승인')
         self.manager.tick()
         self.assertEqual(self.store.get(task['id'])['state'],'waiting')
+
+    def notice_task(self):
+        self.say('$commit-push')
+        task, = self.store.rows()
+        running = self.store.save(task,'git_authorized',state='git_running',
+                                  delivery=dict(action='commit-push',branch='main',tree='tree',remote='hash'))
+        return self.store.save(running,'stopped',state='archived',frozen=self.old,report='done')
+
+    def retry_notice(self):
+        self.store.db.execute('UPDATE git_notices SET due=0')
+        self.store.db.commit()
+        self.manager.tick()
+
+    def test_result_recovery_after_restart_and_ack(self):
+        task = self.notice_task()
+        self.restart()
+        self.manager.verify_role = Mock()
+        self.manager.tick()
+        qid, = self.jobs
+        job = self.jobs[qid]
+        job.update(qitemId=qid,state='pending',tags=[tm.team_policy.TAG])
+        with patch.object(tm,'enqueue') as send:
+            self.retry_notice()
+            job.update(state='done',closingTransition=dict(actorSession=tm.MASTER_SEAT),
+                       closureReason='no-follow-on',resolution=tm.encode(dict(received=task['id'])))
+            self.retry_notice()
+            self.manager.tick()
+            send.assert_not_called()
+        self.assertEqual(self.store.db.execute('SELECT count(*) FROM git_notices').fetchone()[0],0)
+        self.assertEqual(self.store.get(task['id']),task)
+
+    def test_uncertain_create_recovers_without_duplicate(self):
+        task = self.notice_task()
+        def timeout(seat,key,body,tag):
+            self.rig.enqueue(seat,key,body,tag)
+            self.jobs[key].update(qitemId=key,state='in-progress',tags=[tag])
+            raise TimeoutError()
+        with patch.object(tm,'enqueue',side_effect=timeout) as send, patch('sys.stderr'):
+            self.manager.tick()
+            self.retry_notice()
+            self.assertEqual(send.call_count,1)
+        self.assertEqual(self.store.get(task['id']),task)
+
+    def test_queue_outage_retries_notice_only(self):
+        task = self.notice_task()
+        with patch.object(tm,'enqueue',side_effect=TimeoutError()) as send, patch('sys.stderr'):
+            self.manager.tick()
+            key = send.call_args.args[1]
+        with patch.object(tm,'receipt',side_effect=subprocess.CalledProcessError(1,'show')), \
+             patch('team_delivery.execute') as execute:
+            self.retry_notice()
+            execute.assert_not_called()
+        self.assertEqual(list(self.jobs),[key])
+        self.assertEqual(self.store.get(task['id']),task)
+
+    def test_partial_failure_never_reports_full_success(self):
+        self.say('$commit-push')
+        task, = self.store.rows()
+        failed = self.store.save(task,'git_uncertain',state='git_check',error='private test detail',
+                                 progress=['libs/a commit '+self.old,'libs/a push '+self.old],
+                                 delivery=dict(action='all-commit-push',repos=[dict(path='libs/a',branch='main')]))
+        self.manager.tick()
+        notice, = self.jobs.values()
+        result = json.loads(notice['body'])['result']
+        self.assertIn('전체 완료 미확인',result)
+        self.assertIn('원격 확인 · libs/a',result)
+        self.assertNotIn('호스트 실행 완료',result)
+        self.assertNotIn(failed['error'],result)
+
+    def test_stale_hold_not_sent_after_retry(self):
+        self.say('$commit-push')
+        task, = self.store.rows()
+        held = self.store.save(task,'git_hold',state='git_check',git_hold=True)
+        self.store.save(held,'cancel',state='cancelled')
+        self.manager.tick()
+        self.assertFalse(self.jobs)
