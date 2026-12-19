@@ -15,7 +15,7 @@ import runtime_compat
 import team_manager as tm
 from team_rig import write_json
 
-RESUMABLE = {'launching','dispatch','running','evaluation','approved','reporting','closing'}
+RESUMABLE = {'expanding','launching','dispatch','running','evaluation','approved','reporting','closing'}
 
 
 def before_boot(row, boot):

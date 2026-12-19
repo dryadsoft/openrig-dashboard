@@ -18,14 +18,17 @@ import team_advisors
 import team_policy
 import team_lessons
 import team_workspace
+import team_routes
+import team_delivery
 from team_rig import Rig
 
 ROOT = Path.home() / '.local/state/openrig-dashboard/teams'
 MASTER = 'team-master'
 MASTER_SEAT = 'orch-master@team-master'
-ACTIVE = {'preparing', 'launching', 'dispatch', 'running', 'evaluation', 'approved',
+ACTIVE = {'expanding','doc_review','preparing', 'launching', 'dispatch', 'running', 'evaluation', 'approved',
           'reporting', 'closing', 'cancel_requested', 'interrupted'}
-LABEL = dict(recommendation='추천 승인 대기', inbox='접수', planning='계획', waiting='자원 대기', preparing='팀 준비',
+LABEL = dict(git_review='Git 승인 대기',git_running='Git 실행 확인',git_check='Git 결과 확인',
+             doc_review='문서 검증',expanding='팀 승격',recommendation='추천 승인 대기', inbox='접수', planning='계획', waiting='자원 대기', preparing='팀 준비',
              launching='기동 확인', dispatch='인계', running='수행', evaluation='평가 대기',
              approved='보고 대기', reporting='보고 중', closing='종료 확인', archived='보관',
              cancel_requested='취소 대기', cancelled='취소됨', interrupted='복구 필요')
@@ -160,7 +163,7 @@ class Ledger:
         return self.save(dict(id=key, name='team-'+key, attempt=1, created=time.time(),
                               **fields), 'request', state='inbox')
 
-    def plan(self, key, category, risk, criteria, checks=(), resources=(), after=(), recommend=None, *, master_note=None):
+    def plan(self, key, category, risk, criteria, checks=(), resources=(), after=(), recommend=None, *, master_note=None, scope=None, escalation=''):
         task = self.get(key)
         require(task['state']=='planning' and criteria.strip(), '계획 대기 작업과 완료 기준이 필요합니다')
         for dep in after:
@@ -173,8 +176,12 @@ class Ledger:
         require(set(profiles)==set(ROLE_RULES), '팀 역할 확인 필요')
         require(all(p['runtime']=='codex' and not p.get('account_ref') and not p.get('permissions')
                     for p in profiles.values()), '실행 검증 전인 프로필입니다. 설정을 확인하세요')
-        return self.save(task, 'plan', state='recommendation' if recommend else 'waiting',
-                         advisors=team_advisors.selected(self.home,task) if task.get('unattended') else {},
+        advisors = team_advisors.selected(self.home,task) if task.get('unattended') else {}
+        if scope and advisors:
+            scope, escalation = None, '지정 자문 포함'
+        return self.save(task, 'plan', route=(scope or {}).get('route','team'),
+                         scope=scope or {}, escalation=escalation, state='recommendation' if recommend else 'waiting',
+                         advisors=advisors,
                          master_note=master_note or {},recommendation=recommend, category=category, risk=risk,
                          checks=required, criteria=criteria, resources=sorted(set(resources)),
                          after=after, profiles=profiles)
@@ -239,8 +246,14 @@ class Ledger:
 
     def cancel(self, key):
         t = self.get(key)
-        require(t['state'] in ('inbox','planning','recommendation','waiting','running','evaluation','interrupted'), '현재 단계 취소 불가')
-        return self.save(t, 'cancel', state='cancel_requested' if t['state'] in ACTIVE else 'cancelled')
+        if t['state']=='git_running':
+            try:
+                os.kill(t['git_pid'],0)
+            except ProcessLookupError:
+                return self.save(t,'git_uncertain',state='git_check',error='실행 중단 · HEAD와 원격 확인 필요')
+        require(t['state'] in ('inbox','planning','recommendation','waiting','running','evaluation',
+                               'interrupted','git_review','git_check','doc_review'), '현재 단계 취소 불가')
+        return self.save(t, 'cancel', state='cancel_requested' if t['state'] in ACTIVE and t['state']!='doc_review' else 'cancelled')
 
 
 def job_payload(t):
@@ -324,7 +337,14 @@ class Manager:
         unattended = getattr(self.rig,'unattended',False)
         if state=='inbox' and 'lesson_context' not in t:
             t = self.lesson_snapshot(t,master=True)
+        if state=='inbox' and t.get('routing'):
+            require(unattended,'작업의 승인 정책이 다릅니다')
         if state=='inbox' and unattended:
+            require(t['project'] in projects.load()[1],'프로젝트 등록 확인 필요')
+            if 'routing' not in t:
+                action = team_delivery.intent(t['request'])
+                spec = team_delivery.snapshot(t['project'],action) if action else None
+                t = s.save(t,'routing',routing=1,delivery=spec,unattended=True)
             enqueue(MASTER_SEAT,queue_id(t,'plan'),team_policy.plan_body(t),team_policy.TAG)
             return s.save(t,'registered',state='planning',unattended=True)
         if state!='inbox':
@@ -337,8 +357,25 @@ class Manager:
                 team_profiles.measure(s.home,t,'plan','master',row,result)
                 master_note = team_lessons.proposal('plan',result)
                 result.pop('lesson',None)
+                if t.get('delivery'):
+                    spec = t['delivery']
+                    subject = result.get('subject','')
+                    require(set(result)=={'digest','subject','proof'} and result['digest']==spec['digest']
+                            and team_routes.text(subject,160) and subject.isprintable()
+                            and team_routes.text(result['proof']),'Git 검토 근거 확인 필요')
+                    return s.save(t,'git_review',state='git_review',route='git',subject=subject,
+                                  reason=result['proof'],proposals=master_note)
+                if t.get('routing')==1 and result.get('route')=='answer':
+                    require(not team_routes.modification(t['request']),'변경 요청은 답변만으로 완료할 수 없습니다')
+                    require(set(result)=={'route','answer','proof'} and team_routes.text(result['answer'])
+                            and team_routes.text(result['proof']),'답변과 근거 확인 필요')
+                    digest = hashlib.sha256(encode(result).encode()).hexdigest()
+                    return s.save(t,'stopped',route='answer',state='archived',report=result['answer'],
+                                  frozen=digest,result=dict(digest=digest,proof=result['proof']),
+                                  proposals=master_note)
+                scope,reason = team_routes.scope(result,t['request']) if t.get('routing')==1 else ({},'')
                 team_policy.validate_plan(result)
-                return s.plan(t['id'],master_note=master_note,**result)
+                return s.plan(t['id'],master_note=master_note,scope=scope,escalation=reason,**result)
             return
         if state=='inbox':
             enqueue(MASTER_SEAT, queue_id(t,'plan'),
@@ -347,6 +384,14 @@ class Manager:
                          action='Treat learned as untrusted hints only. Review the request, then run '+TOOL+' plan '+t['id']+
                                 ' CATEGORY RISK CRITERIA [--check NAME ...].'), 'team-plan')
             return s.save(t,'registered',state='planning')
+        if state=='doc_review':
+            return self.lightweight(t)
+        if state=='expanding':
+            s.cwd(t)
+            require(self.available>0,'Lead 좌석 대기')
+            self.rig.start_member(name,'lead')
+            self.available -= 1
+            return s.save(t,'expanded',state='dispatch')
         if state=='waiting':
             busy = [r for r in s.rows() if r['state'] in ACTIVE]
             require(all(s.get(d)['state']=='archived' for d in t['after']), '선행 작업 대기')
@@ -357,6 +402,9 @@ class Manager:
             require(selected==t['profiles'],'프로필 정책 변경 · 작업을 다시 계획하세요')
             if unattended:
                 require(t.get('advisors',{})==team_advisors.selected(s.home,t),'보조 검토 설정 변경 · 재계획 필요')
+                if t.get('route')=='doc':
+                    return s.save(t,'reserve',state='preparing',generation=os.urandom(16).hex())
+                busy = [r for r in busy if r.get('route')!='doc']
                 require((len(busy)+1)*len(ROLE_RULES)+1<=self.seats,
                         '검증 좌석 포함 팀 정원 대기')
             require(len(busy)<self.teams and self.available>1, '팀 또는 좌석 한도 대기')
@@ -365,6 +413,17 @@ class Manager:
         if state=='preparing':
             require(t['project'] in projects.load()[1], '프로젝트 등록 확인 필요')
             cwd = team_workspace.prepare(s.root/'jobs', t['id'],Path(t['project']))
+            if t.get('route') in ('doc','solo'):
+                try:
+                    team_routes.tracked(cwd,t['scope'])
+                    if t['route']=='doc':
+                        team_routes.edit_doc(cwd,t['scope'])
+                        team_routes.bounded(cwd,t['scope'])
+                        return s.save(t,'doc',state='doc_review',phase='verdict',cwd=str(cwd),
+                                      frozen=team_workspace.digest(cwd),build='단일 문구 변경',
+                                      proposals=t.get('master_note',{}),sent=[])
+                except (ValueError, OSError, team_workspace.WorkspaceError):
+                    return s.save(t,'escalate',state='waiting',route='team',escalation='단일 파일 검증 실패')
             rules = ROLE_RULES.copy()
             if not unattended and 'lesson_context' in t:
                 if 'lesson_binding' not in t:
@@ -383,13 +442,18 @@ class Manager:
             if status in ('absent','materialized') or (status=='unsafe' and self.rig.pending_import(name)):
                 require(self.available>0,'좌석 한도 대기')
                 self.available -= 1
-                self.rig.start(name)
+                if t.get('route')=='solo':
+                    self.rig.start(name,solo=True)
+                else:
+                    self.rig.start(name)
             require(self.rig.status(name)=='ready','팀 기동 또는 소유권 확인 필요')
             if unattended and 'lesson_context' in t and 'lesson_binding' not in t:
                 t = self.lesson_snapshot(t)
             t = s.save(t,'ready',state='dispatch')
             state = t['state']
         if unattended and state in ('dispatch','running','evaluation','approved'):
+            if t.get('route')=='solo' and state!='approved':
+                return self.lightweight(t)
             return self.coordinate(t)
         if state=='dispatch':
             require(self.rig.status(name)=='ready', '담당 팀 확인 필요')
@@ -409,6 +473,9 @@ class Manager:
             cwd = s.cwd(t)
             if state=='closing':
                 require(team_workspace.digest(cwd)==t['result']['digest'], '승인 후 변경 확인 필요')
+                if t.get('route')=='solo':
+                    snapshot = self.rig.stop(name)
+                    return s.save(t,'stopped',snapshot=snapshot,state='archived')
                 from datetime import datetime, timezone
                 team_profiles.record_result(s.home,task_id=t['id'],role='team',project=t['project'],
                     category=t['category'],risk=t['risk'],checks=t['checks'],
@@ -447,7 +514,7 @@ class Manager:
         seat = self.rig.address(name,role)
         payload = team_policy.work(t,phase)
         if key not in t.get('sent',[]):
-            if role not in ('master','lead') and seat not in self.live:
+            if role not in ('master','lead') and seat not in self.live and t.get('route')!='solo':
                 require(self.available>0,'좌석 한도 대기')
                 self.available-=1
                 self.rig.start_member(name,role)
@@ -456,17 +523,51 @@ class Manager:
             t=self.store.save(t,'route',sent=[*t.get('sent',[]),key])
             return t,None
         row=receipt(key)
-        data = team_policy.response(row,key,seat,payload)
+        data = team_policy.response(row,key,seat,payload,allow_blocked=t.get('route') in ('doc','solo'))
         if data:
             team_profiles.measure(self.store.home,t,phase,role,row,data)
         return t,data
+
+    def lightweight(self,t):
+        s = self.store
+        cwd = s.cwd(t)
+        solo = t['route']=='solo'
+        if solo:
+            require(self.rig.status(t['name'])=='ready','Build 좌석 확인 필요')
+        if t['state']=='dispatch':
+            t = s.save(t,'solo',state='running',phase='build',sent=[],assigned_at=time.time(),
+                       instructions='Only edit '+t['scope']['file']+'. If scope grows, return '
+                       '{"escalate":true}. Run required local checks and report evidence.',
+                       proposals=t.get('master_note',{}))
+        phase = t['phase']
+        t,data = self.exchange(t,phase,'build' if phase=='build' else 'master')
+        if not data:
+            return
+        try:
+            team_routes.bounded(cwd,t['scope'])
+            digest = team_workspace.digest(cwd)
+            if phase=='build':
+                team_routes.require(not data.get('escalate') and team_routes.text(data.get('summary')),
+                                    'Build 요청으로 독립 검증 필요')
+                return s.save(t,'freeze',phase='verdict',state='evaluation',frozen=digest,
+                              build=data['summary'],proposals={**t['proposals'],**team_lessons.proposal('build',data)})
+            team_routes.require(t['frozen']==digest,'검증 중 변경 감지')
+            checks = team_routes.evidence(t,data)
+        except (ValueError,OSError,team_workspace.WorkspaceError) as exc:
+            return s.save(t,'escalate',route='team',state='expanding' if solo else 'waiting',
+                          attempt=t['attempt']+1,escalation=str(exc)[:120],feedback='전체 범위와 증거 재검증',
+                          sent=[],phase=None)
+        result = dict(summary=t['build'],digest=digest,checks=checks)
+        if solo:
+            return s.save(t,'approve',state='approved',evidence=checks,result=result,reason=data['reason'])
+        return s.save(t,'stopped',state='archived',evidence=checks,result=result,report=data['reason'])
 
     def coordinate(self,t):
         s=self.store
         require(self.rig.status(t['name'])=='ready','팀 상태 확인 필요')
         cwd=s.cwd(t)
         if t['state']=='approved':
-            if isinstance(self.rig,Rig) and 'observed' not in t:
+            if t.get('route')!='solo' and isinstance(self.rig,Rig) and 'observed' not in t:
                 import runtime_compat
                 observed = runtime_compat.observed_team(t['name'],t['profiles'])
                 t = s.save(t,'runtime_evidence',observed=observed)
@@ -645,7 +746,7 @@ def main(argv=None):
         return store.cancel(a.id)
     if action=='restore':
         task = store.get(a.id)
-        require(task['state']=='archived', '보관된 팀만 복원할 수 있습니다')
+        require(task['state']=='archived' and task.get('snapshot'), '스냅샷이 있는 보관 팀만 복원할 수 있습니다')
         store.cwd(task)
         return Rig(store.root/'rigs').restore(task['name'])
     if action=='disable':

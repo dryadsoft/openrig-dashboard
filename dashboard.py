@@ -600,6 +600,7 @@ def ask(win,title,body=None,*,mode='confirm'):
         return read_line(win, title, require_text=mode=='assignment')
     hint = {
         'confirm': 'Y  확인   그 외  취소',
+        'git': 'Y  마지막 페이지에서 실행   Esc  취소',
         'detail': '아무 키나 눌러 돌아가기',
         'assignment': 'Y 등록   N 목록   Esc / X 닫기',
         'assignment_error': 'Tab 작업 큐   N 목록   Esc / X 닫기',
@@ -628,6 +629,9 @@ def ask(win,title,body=None,*,mode='confirm'):
                 continue
             if key==c.KEY_LEFT:
                 page=max(0,page-1)
+                continue
+            if mode=='git' and key in ('Y','y') and page<pages-1:
+                page+=1
                 continue
             if mode in ('assignment', 'assignment_error'):
                 # Extra line endings from the task must never reach seat Enter.

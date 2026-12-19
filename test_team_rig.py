@@ -28,6 +28,20 @@ class TeamRigTests(unittest.TestCase):
         members = json.loads(self.spec.read_text())['pods'][0]['members']
         self.assertEqual(members[0]['model'], 'gpt-6.2-sol')
 
+    def test_solo_build_then_lead(self):
+        state = self.rig._state(self.name)
+        state.update(rigId='owned',launched=['build'])
+        write_json(self.spec.parent / 'owner.json', state)
+        seats = {'lead':dict(sessionStatus=None),
+                 'build':dict(sessionStatus='running',startupStatus='ready',identityVerdict=dict(verdict='verified'))}
+        with patch.object(self.rig,'_inventory',return_value=(dict(lifecycleState='running'),seats)):
+            self.assertEqual(self.rig.status(self.name),'ready')
+            state['launched'].append('lead')
+            write_json(self.spec.parent / 'owner.json', state)
+            self.assertEqual(self.rig.status(self.name),'starting')
+            seats['lead'] = seats['build']
+            self.assertEqual(self.rig.status(self.name),'ready')
+
     def test_unsafe_names_and_runtime(self):
         with self.assertRaises(localrig.Notice):
             self.rig.address('../starter', 'lead')

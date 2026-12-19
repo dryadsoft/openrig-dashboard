@@ -174,7 +174,8 @@ class Rig:
             rig, rows = self._inventory(name, state)
             if not rig:
                 return 'absent'
-            leader = rows.get('lead') or rows['master']
+            leader = (rows['build'] if 'build' in state['launched'] and 'lead' not in state['launched']
+                      else rows.get('lead') or rows['master'])
             if not state['launched'] and leader['sessionStatus'] is None:
                 return 'materialized'
             if rig['lifecycleState'] == 'stopped' or leader.get('intentionallyStopped'):
@@ -212,7 +213,7 @@ class Rig:
             state['runtime_version'] = runtime_compat.launch_version(actual)
             write_json(path/'owner.json',state)
 
-    def start(self, name):
+    def start(self, name, *, solo=False):
         with self._lock(name) as path:
             state = self._state(name)
             version = self.check_runtime(state)
@@ -232,7 +233,8 @@ class Rig:
                         len(op['nodeIds']) == len(state['roles']), '팀 생성 영수증 오류')
                 state.update(rigId=op['rigId'], nodes=op['nodeIds'])
                 write_json(path / 'owner.json', state)
-        return self.start_member(name, 'master' if name == 'team-master' else 'lead')
+        role = 'master' if name=='team-master' else 'build' if solo else 'lead'
+        return self.start_member(name,role)
 
     def runtime_lock(self, state):
         if self.unattended or state.get('runtime_version') or state.get('requested_version'):

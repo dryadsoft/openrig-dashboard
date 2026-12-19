@@ -40,6 +40,17 @@ class PanelTests(unittest.TestCase):
         self.assertFalse((self.root / 'enabled').exists())
         self.ledger.db.close.assert_called_once()
 
+    def test_git_preview_requires_confirmation(self):
+        task = dict(id='one',state='git_review',request='커밋',route='git')
+        self.ledger.rows.return_value = [task]
+        with patch('team_delivery.preview',return_value='preview'), patch('team_delivery.execute') as run:
+            self.ui.ask.return_value=False
+            self.run_panel(['y','x'])
+            run.assert_not_called()
+            self.ui.ask.return_value=True
+            self.run_panel(['y','x'])
+            run.assert_called_once_with(self.ledger,task)
+
     def test_cancelled_confirmation_does_not_request(self):
         self.ui.read_line.return_value = '작업 원문'
         self.ui.ask.return_value = False

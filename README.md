@@ -4,7 +4,9 @@
 
 # OpenRig Dashboard
 
-**Linux 및 Mac 지원** · Herdr TUI · v2.15.3
+**Linux 및 Mac 지원** · Herdr TUI · v2.16.0
+
+무인 서비스에서 Q 또는 T → N으로 접수하면 Master가 직접 답변, 문서 수정, Build 단독 작업, 독립 팀을 선택합니다. Git 작업은 T에서 검토 후 승인합니다. [작업 분류와 Git 승인](TEAMS.md#master-작업-분류)
 
 무인 팀은 Lead와 Master의 검토를 통과한 교훈을 다음 작업에 전달합니다. `python3 team_lessons.py list`와 [교훈 승계](TEAMS.md#교훈-승계)에서 범위와 근거를 확인하세요.
 

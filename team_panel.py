@@ -8,6 +8,8 @@ import time
 import uuid
 
 import team_profiles
+import team_routes
+import team_delivery
 
 
 def _json(value):
@@ -22,7 +24,7 @@ def task_detail(task, history, labels):
         f"요청 {task['request']}",
         f"완료 기준 {task.get('criteria') or '계획 대기'}",
     ]
-    for name in ('unattended', 'phase', 'advice', 'instructions', 'build', 'evidence', 'recommendation', 'checks', 'resources', 'after', 'profiles', 'result', 'feedback',
+    for name in ('route','scope','escalation','cwd','delivery','subject','unattended', 'phase', 'advice', 'instructions', 'build', 'evidence', 'recommendation', 'checks', 'resources', 'after', 'profiles', 'result', 'feedback',
                  'reason', 'report', 'error'):
         if task.get(name):
             fields.append(f'{name}\n{_json(task[name])}')
@@ -165,16 +167,18 @@ def panel(ui, win, project):
             for i, row in enumerate(rows[start:start+size], start):
                 y = 4 + (i-start)*2
                 prefix = '› ' if i == index else '  '
+                route = team_routes.LABELS.get(row.get('route'),row.get('name',''))
                 ui.put(win, y, 1, prefix + f"{tm.LABEL.get(row['state'], row['state'])} · "
-                       f"{row['id']} · {row.get('name', '')}", 5 if i == index else 1)
+                       f"{row['id']} · {route}", 5 if i == index else 1)
                 phase = {'job':'계획','build':'구현','checks':'검증','summary':'취합','verdict':'판정'}
                 stage = phase.get(row.get('phase')) if row['state'] in ('running','evaluation') else None
-                note = ('['+stage+'] ' if stage else '') + (row.get('error') or row['request'])
+                note = ('['+stage+'] ' if stage else '') + (row.get('error') or row.get('report') or row['request'])
                 ui.put(win, y+1, 3, note, 4 if row.get('error') else 3)
             if not rows:
                 ui.put(win, 4, 1, '등록된 작업 없음', 2)
             ui.put(win, h-4, 1, message, 2)
-            ui.put(win, h-3, 1, '↑↓ 선택  Enter 상세  N 접수  C 취소  Y 추천 승인', 1)
+            approval = 'Git 검토·승인' if task and task['state']=='git_review' else '추천 승인'
+            ui.put(win, h-3, 1, '↑↓ 선택  Enter 상세  N 접수  C 취소  Y '+approval, 1)
             ui.put(win, h-2, 1, 'P 실행 프로필  S 성과·추천  R 새로고침  Esc 뒤로', 1)
             win.refresh()
             win.timeout(3000)
@@ -192,6 +196,11 @@ def panel(ui, win, project):
                 if key in ('\n', '\r', c.KEY_ENTER) and task:
                     ui.ask(win, '작업 상세', task_detail(task, ledger.history(task['id']), tm.LABEL),
                            mode='detail')
+                elif key in ('y','Y') and task and task['state']=='git_review':
+                    summary = team_delivery.preview(task)
+                    if ui.ask(win,'Git 실행 승인 · 표시된 대상에만 적용',summary,mode='git'):
+                        done = team_delivery.execute(ledger,task)
+                        message = done.get('report') or done['error']
                 elif key in ('y','Y') and task and task['state']=='recommendation':
                     localrig.local_only()
                     if ui.ask(win, '추천 팀 승인', task['recommendation']+'\n'+_json(task['profiles'])):

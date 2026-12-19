@@ -4,7 +4,9 @@
 
 # OpenRig Dashboard
 
-**Linux & macOS** · Herdr TUI · v2.15.3
+**Linux & macOS** · Herdr TUI · v2.16.0
+
+In unattended mode, use Q or T → N for Master answers, small documentation edits, a single Build worker or a full team. Review and approve staged Git operations in T. [Routing and Git approval](TEAMS.md#master-작업-분류)
 
 Unattended teams reuse scoped lessons after Lead review, Master approval and archival. Run `python3 team_lessons.py list` to inspect local entries. See [lesson handling](TEAMS.md#교훈-승계).
 
