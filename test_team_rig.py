@@ -48,6 +48,35 @@ class TeamRigTests(unittest.TestCase):
             seats['lead'] = seats['build']
             self.assertEqual(self.rig.status(self.name),'ready')
 
+    def test_partial_team_only_allows_intentionally_unused_seats(self):
+        state = dict(launched=['build'], unattended=True)
+        rig = dict(lifecycleState='degraded', status='partial', runningCount=1, attentionCount=0)
+        build = dict(sessionStatus='running', lifecycleState='running', startupStatus='ready',
+                     intentionallyStopped=False, identityVerdict=dict(evidence=dict(observedPid=12)))
+        idle = dict(sessionStatus=None, lifecycleState='detached', canonicalSessionName=None,
+                    startupStatus=None, intentionallyStopped=False)
+        rows = dict(build=build, lead=idle, review=idle, qa=idle)
+        with patch.object(self.rig, '_inventory', return_value=(rig,rows)), \
+             patch('localrig.queue', return_value=[]) as queue, \
+             patch('team_rig.recovery.session_plan', return_value='stop') as plan, \
+             patch('team_rig.check_children') as children:
+            self.assertEqual(self.rig._safe_stop(self.name,state),rows)
+            children.assert_called_once_with(12)
+            plan.return_value = 'keep'
+            with self.assertRaises(localrig.Notice):
+                self.rig._safe_stop(self.name,state)
+            plan.return_value = 'stop'
+            queue.return_value = [dict(destinationSession=self.rig.address(self.name,'build'))]
+            with self.assertRaises(localrig.Notice):
+                self.rig._safe_stop(self.name,state)
+        for change in (dict(intentionallyStopped=True),dict(sessionStatus='exited'),
+                       dict(canonicalSessionName='foreign'),dict(lifecycleState='failed')):
+            self.assertFalse(Rig._intentional_partial(rig,dict(rows,qa=dict(idle,**change)),state))
+        self.assertFalse(Rig._intentional_partial(rig,rows,dict(state,launched=['build','qa'])))
+        self.assertFalse(Rig._intentional_partial(rig,rows,dict(state,unattended=False)))
+        self.assertFalse(Rig._intentional_partial(dict(rig,attentionCount=1),rows,state))
+        self.assertFalse(Rig._intentional_partial(rig,dict(rows,build=dict(build,startupStatus='failed')),state))
+
     def test_unsafe_names_and_runtime(self):
         with self.assertRaises(localrig.Notice):
             self.rig.address('../starter', 'lead')

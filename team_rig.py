@@ -303,9 +303,30 @@ class Rig:
             require(time.monotonic() < deadline, '복원 대기 시간 초과 · 시도 ' + attempt)
             time.sleep(2)
 
+    @staticmethod
+    def _intentional_partial(rig, rows, state):
+        # OpenRig reports degraded even when only the requested subset was launched.
+        launched = set(state['launched'])
+        if not (state.get('unattended') is True and rig.get('lifecycleState') == 'degraded'
+                and rig.get('status') == 'partial' and launched and launched < set(rows)
+                and rig.get('runningCount') == len(launched) and rig.get('attentionCount') == 0):
+            return False
+        for role, row in rows.items():
+            if row.get('intentionallyStopped') is not False:
+                return False
+            if role in launched:
+                if (row.get('lifecycleState') != 'running' or row['sessionStatus'] != 'running'
+                        or row.get('startupStatus') != 'ready'):
+                    return False
+            elif (row.get('lifecycleState') != 'detached' or row['sessionStatus'] is not None
+                  or row['canonicalSessionName'] is not None or row.get('startupStatus') is not None):
+                return False
+        return True
+
     def _safe_stop(self, name, state):
         rig, rows = self._inventory(name, state)
-        require(rig and rig['lifecycleState'] == 'running', '실행 중인 관리 팀 확인 필요')
+        require(rig and (rig['lifecycleState'] == 'running' or self._intentional_partial(rig, rows, state)),
+                '실행 중인 관리 팀 확인 필요')
         addresses = {self.address(name, role) for role in rows}
         require(all(not addresses.intersection((q.get('sourceSession'), q.get('destinationSession')))
                     for q in localrig.queue()), '연결된 작업 보호')
