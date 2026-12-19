@@ -94,3 +94,49 @@ class Validation(unittest.TestCase):
             with self.assertRaises(localrig.Notice):
                 v.android_target('Pixel',5555)
             proc.assert_not_called()
+
+    def test_device_build_requires_artifact_recheck(self):
+        from types import SimpleNamespace
+        script = Path('scripts/production-loop/openrig-qa.js')
+        for base in (self.root,self.source):
+            (base/script).parent.mkdir(parents=True)
+            (base/script).write_text('example')
+        git(self.source,'add',str(script))
+        git(self.source,'commit','-m','helper')
+        app = self.root/'apps/example'
+        (app/'.git').mkdir(parents=True)
+        artifact = app/'android/app/build/output.apk'
+        artifact.parent.mkdir(parents=True)
+        artifact.write_bytes(b'example')
+        def result(action):
+            data = dict(app='example',platform='android',target='emulator-5586',
+                        action=action,port=8100,artifact=str(artifact),device_verified=False)
+            return SimpleNamespace(returncode=0,stderr='',stdout=json.dumps(data))
+        args = (self.root,self.source,'example','android','emulator-5586')
+        with patch('subprocess.check_output',return_value=b'example'),patch('subprocess.run') as run:
+            run.side_effect = [result(k) for k in ('build-required','built','reuse')]
+            self.assertFalse(v.debug_build(*args)['device_verified'])
+            self.assertEqual(['--build' in c.args[0] for c in run.call_args_list],[False,True,False])
+            run.side_effect = [result('reuse'),result('build-required')]
+            with self.assertRaises(localrig.Notice):
+                v.debug_build(*args)
+            with self.assertRaises(localrig.Notice):
+                v.debug_build(*args[:-1],'physical')
+            (self.root/script).write_text('modified')
+            with self.assertRaises(localrig.Notice):
+                v.debug_build(*args)
+
+    def test_formal_recovery_is_bounded_and_preserves_failures(self):
+        gate = 'Production Loop checks'
+        block = dict(status='BLOCKED',cause='environment')
+        t = dict(route='team',unattended=True,profiles={'build':{'runtime':'codex'}},
+                 frozen='hash',qa_retry=dict(round=1),evidence={
+                     'qa':block,'review':block,gate:dict(status='FAIL',proof='RUN-1 failed')})
+        self.assertFalse(v.formal_block(t))
+        t['qa_retry']['host_recheck'] = dict(digest='hash',run='RUN-1')
+        self.assertTrue(v.formal_block(t))
+        t['evidence']['test'] = dict(status='FAIL',proof='assertion')
+        self.assertFalse(v.formal_block(t))
+        del t['evidence']['test']
+        t['verification_round'] = 2
+        self.assertFalse(v.formal_block(t))

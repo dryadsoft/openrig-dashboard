@@ -335,7 +335,8 @@ class Ledger:
                     t.get('ops_approved'),'추가 검사 증거 누락')
         if verdict=='reject':
             return self.save(t, 'reject', state='dispatch', feedback=reason,
-                             result=None, qa_retry=None, qa_after=None, review_round=None, attempt=t['attempt']+1)
+                             result=None, qa_retry=None, qa_after=None, review_round=None,
+                             verification_round=None,verification_report=None,attempt=t['attempt']+1)
         require(verdict=='approve' and team_workspace.digest(self.cwd(t))==digest,
                 '제출 이후 변경됨 · 재검증 필요')
         if t.get('qa_retry'):
@@ -475,6 +476,12 @@ class Manager:
             import team_chat
             require(unattended and t['project'] in projects.load()[1],'등록 경로 또는 무인 서비스 확인 필요')
             return team_chat.apply(s,t)
+        if unattended and state=='interrupted' and t.get('formal_staged'):
+            require(t['project'] in projects.load()[1] and t.get('phase')=='build'
+                    and t.get('verification_round') and t['qa_retry']['before']==t['frozen']
+                    and self.rig.status(name)=='ready' and team_workspace.digest(s.cwd(t))==t['frozen'],
+                    '정식 검증 재개 대상 변경')
+            return s.save(t,'formal_dispatch',state='running',formal_staged=False)
         if unattended and state=='interrupted' and t.get('validation')=='running':
             if time.time()-t['updated']>120 and not team_validation_busy(s.cwd(t)):
                 return s.save(t,'environment_hold',validation='failed',error=t['error'],
@@ -762,6 +769,11 @@ class Manager:
         key = queue_id(t,phase)
         name = MASTER if role=='master' else t['name']
         seat = self.rig.address(name,role)
+        if key not in t.get('sent',[]) and phase=='build' and t.get('verification_round'):
+            if t.get('verify_delivery')==key:
+                team_policy.response(receipt(key),key,seat,team_policy.work(t,phase))
+                return self.store.save(t,'route',sent=[*t['sent'],key],verify_delivery=None),None
+            require(team_workspace.digest(self.store.cwd(t))==t['frozen'],'검증 배정 전 후보 변경')
         if key not in t.get('sent',[]):
             start = role not in ('master','lead') and seat not in self.live and t.get('route') not in ('solo','contract')
             if start:
@@ -780,6 +792,10 @@ class Manager:
                 self.available-=1
                 self.rig.start_member(name,role)
             self.deliver(name,role,key,payload)
+            if phase=='build' and t.get('verification_round'):
+                t = self.store.save(t,'verify_delivery',verify_delivery=key)
+                team_policy.response(receipt(key),key,seat,payload)
+                return self.store.save(t,'route',sent=[*t['sent'],key],verify_delivery=None),None
             t=self.store.save(t,'route',sent=[*t.get('sent',[]),key])
             return t,None
         row=receipt(key)
@@ -839,12 +855,34 @@ class Manager:
         team_validation.validate_recovery(t,self.store.cwd(t),proof)
         return self.retry_qa(t,verdict['reason'],original=original,recovery=proof)
 
-    def retry_qa(self,t,reason,*,malformed=False,original=None,recovery=None):
+    def resume_formal(self,t):
+        # A deployed upgrade must not silently restart previously stopped work.
+        require(t['state']=='interrupted' and t['phase']=='verdict' and
+                t['error']=='3회 반려 · 자동 재시도 중단' and self.rig.status(t['name'])=='ready',
+                '기존 검증 보류 작업 확인 필요')
+        prior = [h['data']['feedback'] for h in self.store.history(t['id'])
+                 if h['action']=='retry_qa' and h['data']['qa_retry']['round']==t['qa_retry']['round']
+                 and h['data']['qa_retry']['before']==t['frozen']]
+        require(len(prior)==1 and queue_id(t,'verdict') in t['sent'],'검증 차수 확인 필요')
+        original = dict(t,feedback=prior[0])
+        key = queue_id(t,'verdict')
+        verdict = team_policy.response(receipt(key),key,MASTER_SEAT,team_policy.work(original,'verdict'))
+        require(verdict and verdict.get('verdict')=='reject' and verdict.get('reason')==t['feedback']
+                and verdict.get('digest')==t['frozen'],'기존 반려 기록 확인 필요')
+        return self.retry_qa(t,t['feedback'],original=original,formal=True)
+
+    def retry_qa(self,t,reason,*,malformed=False,original=None,recovery=None,formal=False):
         # Reconstruct the original review body without changing the ledger until all checks pass.
         original = original or t
         s = self.store
+        if formal:
+            import team_validation
+            require(self.rig.unattended and team_validation.formal_block(t),'정식 검증 복구 조건 불일치')
+            proof = t['qa_retry'].get('host_recheck')
+            if any(v['status']=='FAIL' for v in t['evidence'].values()):
+                team_validation.validate_recovery(original,s.cwd(t),proof)
         require(t['project'] in projects.load()[1] and t.get('route')=='team'
-                and (not t.get('qa_retry') or t.get('qa_resume')),'QA 재검증 대상 확인 필요')
+                and (not t.get('qa_retry') or t.get('qa_resume') or formal),'QA 재검증 대상 확인 필요')
         cwd = s.cwd(t)
         require(str(cwd)==t['cwd'] and team_workspace.digest(cwd)==t['frozen'],'재검증 대상 변경')
         if t.get('operations'):
@@ -861,7 +899,7 @@ class Manager:
             verified.update(team_policy.check_evidence(t,role,data))
         if not malformed:
             require(verified==t['evidence']==t['result']['checks']
-                    and (team_policy.qa_blocked(verified) or recovery is not None)
+                    and (team_policy.qa_blocked(verified) or recovery is not None or formal)
                     and t['result']['digest']==t['frozen'],'반려된 검증 결과 불일치')
         retry = dict(before=t['frozen'],review=verified['review'],reason=reason[:1200],
                      round=(t.get('qa_retry') or {}).get('round',0)+1)
@@ -876,7 +914,11 @@ class Manager:
         review_round = retry['round'] if repeat_review else t.get('review_round')
         proposals = {k:v for k,v in t.get('proposals',{}).items()
                      if k!='qa' and not (repeat_review and k=='review')}
-        return s.save(t,'retry_qa',state='running',phase='checks',qa_retry=retry,qa_after=None,
+        stage = 'build' if formal else 'checks'
+        staged = formal and t['state']=='interrupted'
+        return s.save(t,'retry_qa',state='interrupted' if staged else 'running',phase=stage,
+                      formal_staged=staged,qa_retry=retry,qa_after=None,
+                      verification_round=retry['round'] if formal else t.get('verification_round'),
                       review_round=review_round,validation=None,qa_resume=False,qa_hold=None,qa_format=False,evidence={},result=None,
                       proposals=proposals,recommended={},feedback=feedback)
 
@@ -958,17 +1000,29 @@ class Manager:
             return s.save(t,'instructions',phase='build',instructions=data['instructions'],
                           proposals={**(t.get('master_note',{}) if t['attempt']==1 else {}),
                                      **team_lessons.proposal('job',data)})
+        if phase=='build' and t.get('verification_round'):
+            require(data.get('digest')==t['frozen']==team_workspace.digest(cwd),'정식 검증 후보 변경')
+            require(data.get('status') in ('PASS','BLOCKED','FAIL') and
+                    isinstance(data.get('proof'),str) and data['proof'].strip(),'정식 검증 증거 누락')
+            report = dict(status=data['status'],proof=data['proof'][:3000],digest=t['frozen'])
+            if data['status']!='PASS':
+                return s.save(t,'verification_hold',state='interrupted',verification_report=report,
+                              error='정식 검증 '+data['status']+' · '+data['proof'][:130])
+            return s.save(t,'verification_ready',phase='checks',verification_report=report)
         if phase=='build':
             require(data['summary'].strip(),'구현 결과 누락')
             return s.save(t,'freeze',phase='checks',build=data['summary'],frozen=team_workspace.digest(cwd),
                           proposals={**t.get('proposals',{}),**team_lessons.proposal('build',data)})
         if phase=='summary':
             require(data['summary'].strip(),'팀 결과 누락')
-            return s.save(t,'receive',state='evaluation',phase='verdict',
+            return s.save(t,'receive',state='evaluation',phase='verdict',receipt_reporting=True,
                           recommended=team_lessons.recommendations(data,t.get('proposals',{})),
                           result=dict(summary=data['summary'],digest=t['frozen'],checks=t['evidence']))
         if data.get('verdict')=='reject':
             require(data['digest']==t['frozen'] and data['reason'].strip(),'반려 근거 누락')
+            import team_validation
+            if team_validation.formal_block(t):
+                return self.retry_qa(t,data['reason'],formal=True)
             if team_policy.qa_blocked(t['evidence']):
                 if not t.get('qa_retry'):
                     return self.retry_qa(t,data['reason'])

@@ -297,7 +297,7 @@ class VerificationRecovery(unittest.TestCase):
                    closingTransition=dict(actorSession=row['destinationSession']),
                    closureReason='no-follow-on',resolution=tm.encode(data))
 
-    def start_checks(self,attempt=1):
+    def start_checks(self,attempt=1,gate='unit'):
         self.rig.unattended = True
         self.rig.version = '1.0.0'
         self.rig.address = lambda name,role: tm.MASTER_SEAT if role=='master' else role+'@'+name
@@ -307,7 +307,7 @@ class VerificationRecovery(unittest.TestCase):
         self.key = self.store.request(str(self.project),event,'개발 진행해',from_prompt=True)['id']
         tick = self.manager.tick
         tick()
-        self.finish('plan',route='team',category='logic',risk='normal',criteria='test',checks=['unit'],resources=[])
+        self.finish('plan',route='team',category='logic',risk='normal',criteria='test',checks=[gate],resources=[])
         tick()
         if attempt==3:
             self.store.save(self.current(),'reject',attempt=3,feedback='previous reason')
@@ -426,6 +426,52 @@ class VerificationRecovery(unittest.TestCase):
         self.manager.tick()
         self.assertIn('검증 이후 변경',self.current()['error'])
         self.assertNotIn(tm.queue_id(self.current(),'summary'),self.jobs)
+
+    def formal_retry(self):
+        gate = 'Production Loop verification'
+        self.start_checks(3,gate)
+        tick = self.manager.tick
+        for _ in range(2):
+            block = dict(status='BLOCKED',proof='cache',cause='environment')
+            self.finish('review',digest=self.digest,**block)
+            tick()
+            self.finish('qa',digest=self.digest,checks={gate:block},**block)
+            tick()
+            self.judge()
+            tick()
+            tick()
+        task = self.current()
+        self.assertEqual(task['phase'],'build',task.get('error'))
+        self.assertEqual(task['attempt'],3)
+        key = tm.queue_id(task,'build')
+        self.assertTrue(key.endswith('-v2-build'))
+        self.assertIn('Verification only',json.loads(self.jobs[key]['body'])['instruction'])
+        self.assertNotIn(key,task['sent'])
+        self.jobs[key].update(qitemId=key,tags=[tm.team_policy.TAG],state='pending')
+        with patch('team_manager.enqueue',side_effect=AssertionError('duplicate')):
+            tick()
+        self.assertIn(key,self.current()['sent'])
+        return task
+
+    def test_formal_pass_requires_new_independent_evidence(self):
+        self.formal_retry()
+        self.finish('build',digest=self.digest,status='PASS',proof='log')
+        self.manager.tick()
+        self.manager.tick()
+        t = self.current()
+        self.assertEqual(t['build'],'changed')
+        self.assertEqual(t['phase'],'checks')
+        self.assertIn(tm.queue_id(t,'review'),self.jobs)
+        self.assertNotIn(tm.queue_id(t,'qa'),self.jobs)
+
+    def test_formal_block_does_not_loop(self):
+        self.formal_retry()
+        self.finish('build',digest=self.digest,status='BLOCKED',proof='cache')
+        self.manager.tick()
+        t = self.current()
+        self.assertEqual(t['state'],'interrupted')
+        self.manager.tick()
+        self.assertEqual(self.current()['version'],t['version'])
 
     def test_environment_review_rechecks_same_code_before_qa(self):
         self.start_checks(3)

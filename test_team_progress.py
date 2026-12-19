@@ -127,3 +127,13 @@ class Progress(unittest.TestCase):
         self.assertIn('활동 기록 없음',sample(3566))
         self.tasks[0].update(error='private')
         self.assertIn('🔴 확인 필요',sample(3567,testing=True))
+
+    def test_formal_wait_is_not_an_acknowledgement(self):
+        t = self.tasks[0]
+        t.update(verification_round=2,qa_retry={'round':2},sent=[])
+        before = progress.snapshot(t,None,1001,tm.LABEL)
+        self.assertIn('배정 대기',before['label'])
+        t['sent'].append(tm.queue_id(t,'build'))
+        after = progress.snapshot(t,before,1002,tm.LABEL)
+        self.assertIn('큐 접수 확인',after['label'])
+        self.assertNotEqual(before['key'],after['key'])

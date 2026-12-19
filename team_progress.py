@@ -26,6 +26,9 @@ def snapshot(task, previous, now, labels, inventories=None, testers=None):
     key = [state,phase,attempt]
     if task.get('qa_retry'):
         key.append(task['qa_retry']['round'])
+    if phase=='build' and task.get('verification_round'):
+        import team_policy
+        key.append(team_policy.queue_id(task,phase) in task.get('sent',[]))
     since = previous['since'] if previous and previous['key']==key else min(now,task['updated'])
     prior = previous if previous and previous['key']==key else {}
     activity = prior.get('activity')
@@ -39,6 +42,8 @@ def snapshot(task, previous, now, labels, inventories=None, testers=None):
     if activity and not since<=activity<=now:
         activity = None
     label = PHASE.get(phase,labels.get(state,state))
+    if phase=='build' and task.get('verification_round'):
+        label = '정식 검증 큐 접수 확인' if key[-1] else '정식 검증 배정 대기'
     if phase=='checks' and task.get('qa_retry'):
         label = '리뷰·QA 재검증' if task.get('review_round')==task['qa_retry']['round'] else 'QA 재검증'
     if attempt>1 and phase:
@@ -48,6 +53,8 @@ def snapshot(task, previous, now, labels, inventories=None, testers=None):
         label = {'archived':'완료','cancelled':'취소','duplicate':'중복 요청 정리'}[state]
     elif state=='closing':
         label = ('문서' if task.get('route')=='contract' else '개발')+' 승인 완료 · 팀 정리 '+('보류' if error else '중')
+    elif task.get('formal_staged') and not error:
+        label = '정식 검증 배정 대기'
     elif state=='interrupted' and task.get('validation') in ('requested','running'):
         label = '격리 환경 준비 중'
         error = ''

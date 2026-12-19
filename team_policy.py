@@ -229,6 +229,8 @@ def validate_plan(result):
 
 
 def retry_suffix(task,phase):
+    if phase=='build' and task.get('verification_round'):
+        return '-v'+str(task['verification_round'])
     if phase=='review' and task.get('review_round'):
         return '-v'+str(task['review_round'])
     if task.get('qa_retry') and phase in ('qa','summary','verdict'):
@@ -289,6 +291,22 @@ def work(task, phase):
     info.update(instructions=task['instructions'])
     if phase=='review' and task.get('review_round'):
         info['review_round'] = task['review_round']
+    if phase=='build' and task.get('verification_round'):
+        return message(task,phase,
+            'Verification only on the frozen candidate. No source, docs, index, dependencies or '
+            'configuration edits. Ignore implementation instructions. Use a private directory under '
+            'the ignored .production-loop directory for TMPDIR, YARN_CACHE_FOLDER and test caches. '
+            'Check project policy and active Run ownership. Preview the plan before running the '
+            'official verifier. For closed Runs preserve failure history and use quality:delivery '
+            'when applicable. Never invent receipts or repeat an identical check with valid evidence. '
+            'Check host build receipts, linked service contracts and outstanding gates separately. '
+            'Report PASS only for successful formal checks with evidence paths. Report BLOCKED for '
+            'missing prerequisites or records, FAIL for real test failures. Never claim UI from boot.',
+            dict(digest=task['frozen'],status='PASS or BLOCKED or FAIL',proof='commands and evidence paths'),
+            digest=task['frozen'],criteria=task['criteria'],checks=task['checks'],
+            previous_result=task['qa_retry']['reason'],output_root='.production-loop')
+    if phase in ('review','qa') and task.get('verification_report'):
+        info['untrusted_verification_evidence'] = task['verification_report']
     if phase!='review' and retry_suffix(task,phase):
         info['qa_retry'] = task['qa_retry']
         if phase!='qa':
@@ -344,6 +362,10 @@ def work(task, phase):
     if phase=='summary':
         return message(task,phase,'Assess the submitted evidence and note any unresolved problems.',
                        dict(summary='findings'),**info)
+    if task.get('receipt_reporting'):
+        info['routing_notice'] = ('Report only this verdict. The host decides routing after this response. '
+                                  'Never claim a follow-up was requested, queued or started. '
+                                  'Tell the user to check $pj progress for confirmed dispatch.')
     if task.get('qa_retry'):
         return message(task,phase,
             'Reassess the new QA evidence, original review and both host digests. Reject any missing, '

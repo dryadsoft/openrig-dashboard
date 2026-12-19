@@ -207,6 +207,25 @@ def validate_recovery(task,root,proof):
     require(team_checks.node_preflight(root).get('state')=='local','격리 의존성 미확인')
 
 
+def formal_block(t):
+    # Keep ordinary test failures on the implementation path, including mixed failures.
+    retry = t.get('qa_retry') or {}
+    evidence = t.get('evidence',{})
+    if (not retry or t.get('verification_round') or t.get('route')!='team'
+            or not t.get('unattended') or t.get('profiles',{}).get('build',{}).get('runtime')!='codex'
+            or not any(k.startswith('Production Loop ') for k in evidence)
+            or any(evidence.get(k,{}).get('cause')!='environment' or
+                   evidence[k]['status']!='BLOCKED' for k in ('qa','review'))):
+        return False
+    failures = [k for k,v in evidence.items() if v['status']=='FAIL']
+    if not failures:
+        return True
+    proof = retry.get('host_recheck') or {}
+    return (len(failures)==1 and failures[0].startswith('Production Loop ')
+            and proof.get('digest')==t['frozen'] and bool(proof.get('run'))
+            and proof['run'] in evidence[failures[0]]['proof'])
+
+
 def recovery_run(t):
     if (t.get('state')!='interrupted' or t.get('phase')!='verdict' or t.get('attempt')!=3
             or t.get('route')!='team' or not t.get('unattended') or t.get('qa_retry')
@@ -245,6 +264,62 @@ def default_ios():
     return max(choices)[1]
 
 
+def debug_build(root,project,app,platform,target):
+    """Explicit local operator only. Never use commands, targets or paths supplied by a seat."""
+    require(re.fullmatch('[a-z][a-z0-9]{0,63}',app) and platform in ('android','ios'),
+            '테스트 앱 또는 플랫폼 확인 필요')
+    if platform=='ios':
+        require(re.fullmatch(r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}',target),
+                '시뮬레이터 UDID 확인 필요')
+    else:
+        require(re.fullmatch('emulator-[0-9]+',target),'Android 가상 기기 확인 필요')
+    script = Path('scripts/production-loop/openrig-qa.js')
+    tool = project/script
+    app_dir = root/'apps'/app
+    require(root!=project and app_dir.resolve()==app_dir and (app_dir/'.git').exists()
+            and tool.resolve()==tool and (root/script).resolve()==root/script
+            and tool.read_bytes()==(root/script).read_bytes()
+            and tool.read_bytes()==subprocess.check_output(['git','show','HEAD:'+str(script)],cwd=project),
+            '격리 앱 또는 프로젝트 검증 도구 변경')
+    args = ['node',str(tool),'--root',str(root),'--app',app,'--platform',platform,
+            '--env','test','--target',target]
+    def run(build=False):
+        proc = subprocess.run(args+(['--build'] if build else []),cwd=project,
+                              capture_output=True,text=True,timeout=2700)
+        require(not proc.returncode,app+' '+platform+' · '+proc.stderr.strip()[:180])
+        row = json.loads(proc.stdout)
+        require((row['app'],row['platform'],row['target'])==(app,platform,target)
+                and row.get('device_verified') is False,'빌드 응답 불일치')
+        return row
+    first = run()
+    if first['action']=='build-required':
+        require(run(True)['action'] in ('built','reuse'),'Debug 빌드 실패')
+    else:
+        require(first['action']=='reuse','알 수 없는 Debug 상태')
+    final = run()
+    artifact = Path(final['artifact'])
+    base = root/'.dev-runtime'/'openrig-qa'/app/platform if platform=='ios' else app_dir/'android/app/build'
+    require(final['action']=='reuse' and artifact.resolve(strict=True)==artifact
+            and artifact.is_relative_to(base) and final['port']==first['port'],'Debug 산출물 재검증 실패')
+    return final
+
+
+def device_batch(store,t,apps,targets):
+    root = store.cwd(t)
+    require(targets and len(apps)==len(set(apps)) and 1<=len(apps)<=8,'대상 앱과 가상 기기 확인 필요')
+    results = []
+    for app in apps:
+        for platform,target in targets.items():
+            require(store.get(t['id'])['version']==t['version'],'기기 검사 요청 변경')
+            row = debug_build(root,Path(t['project']),app,platform,target)
+            results.append(row)
+            print(json.dumps(row),flush=True)
+    require(team_workspace.digest(root)==t['frozen'],'Debug 빌드 도중 코드 변경')
+    with tempfile.NamedTemporaryFile('w',dir=root.parent,prefix='debug-',suffix='.json',delete=False) as log:
+        json.dump(dict(digest=t['frozen'],builds=results,device_verified=False),log)
+    return results
+
+
 def main():
     import argparse
     import team_manager as tm
@@ -255,13 +330,16 @@ def main():
     parser.add_argument('--android')
     parser.add_argument('--port',type=int,default=5586)
     parser.add_argument('--resume',action='store_true')
+    parser.add_argument('--device-app',action='append',default=[])
+    parser.add_argument('--formal',action='store_true')
     parser.add_argument('--worker',type=int,help=argparse.SUPPRESS)
     args = parser.parse_args()
     require(not os.getenv('OPENRIG_SESSION_NAME'),'로컬 호스트에서만 실행 가능')
     store = tm.Ledger()
     t = store.get(args.task)
     require(t['project'] in tm.projects.load()[1] and t.get('route')=='team' and t.get('unattended')
-            and t['state']=='interrupted' and t.get('phase')=='verdict' and args.run in t['feedback'],
+            and t['state']=='interrupted' and t.get('phase')=='verdict'
+            and (args.run in t['feedback'] or args.run==((t.get('qa_retry') or {}).get('host_recheck') or {}).get('run')),
             '등록한 프로젝트의 보류된 작업만 준비 가능')
     if args.worker:
         require(t.get('validation')=='running' and t['version']==args.worker,'준비 요청이 변경되었습니다')
@@ -279,6 +357,21 @@ def verify(store,t,args):
     root = store.cwd(t)
     with (root.parent/'validation.lock').open('a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        if getattr(args,'device_app',None) or getattr(args,'formal',False):
+            require(not args.worker and not args.resume and not t.get('validation')
+                    and re.fullmatch(r'RUN-[0-9]{8}-[A-Z0-9]{8}',args.run)
+                    and team_workspace.digest(root)==t['frozen'],'호스트 검증 대상 확인 필요')
+            if args.device_app:
+                targets = {}
+                if args.ios:
+                    targets['ios'] = ios_target(args.ios)
+                if args.android:
+                    targets['android'] = android_target(args.android,args.port)
+                device_batch(store,t,args.device_app,targets)
+            if args.formal:
+                tm.Manager(store).resume_formal(t)
+                print('정식 검증 배정 대기 · 접수 여부는 $pj progress 확인')
+            return
         require(recovery_run(t)==args.run,'환경 복구 조건 불일치')
         commands = failed_commands(root,args.run)
         require(store.get(t['id'])['version']==t['version'],'검증 요청 변경')
