@@ -4,7 +4,15 @@
 
 # OpenRig Dashboard
 
-**Linux & macOS** · Herdr TUI · v2.16.3
+**Linux & macOS** · Herdr TUI · v2.20.0
+
+[Managed AGY seats](TEAMS.md#agy-관리-좌석) are opt-in for unattended teams. Start with a project Lead via T → P. Managed seats can edit multiple source files, create files, review changes, run isolated tests and builds, and review Git delivery. Existing Codex seats stay in place.
+
+Use a committed project script for custom checks. See [project checks](TEAMS.md#프로젝트별-실행과-추가-작업) for approval and sandbox limits.
+
+The official GitHub installation connects `$pj` to the unattended Master automatically. Review the hook in `/hooks`, then type `$pj` and reply with a project number. Then type `Fix the login bug` and check the task ID and project path. Use `$pj request <task>` for explicit submission. [Setup and commands](TEAMS.md#master-프로젝트-선택)
+
+For AGY and Claude Code see [dedicated sessions](TEAMS.md#외부-세션과-단계별-검토). If the hook does not run, open **T → J**, choose a project number and enter `/pj request <task>`. External planning advice is opt-in.
 
 In unattended mode, use Q or T → N for Master answers, small documentation edits, a single Build worker or a full team. Use `commit push all changes` for the full working tree and dirty submodules. Type `approve` or `reject` in the Master conversation. Approved Git requests run after required checks pass. [Routing and Git approval](TEAMS.md#master-작업-분류)
 
