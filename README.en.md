@@ -4,7 +4,7 @@
 
 # OpenRig Dashboard
 
-**Linux & macOS** · Herdr TUI · v2.20.1
+**Linux & macOS** · Herdr TUI · v2.20.2
 
 [Managed AGY seats](TEAMS.md#agy-관리-좌석) are opt-in for unattended teams. Start with a project Lead via T → P. Managed seats can edit multiple source files, create files, review changes, run isolated tests and builds, and review Git delivery. Existing Codex seats stay in place.
 
