@@ -11,6 +11,7 @@ import time
 
 import localrig
 import recovery
+import seat_updates as updates
 import versions as v
 
 DAEMON = Path.home()/'.openrig/daemon.json'
@@ -143,8 +144,8 @@ def seat_blocker(r):
             if (status.get('origin')!='launched' or (status.get('nativeInput') or {}).get('unresolved')!=[]
                     or guard.get('heldCount')!=0 or guard.get('pending') is not False):
                 return '세션 또는 입력 상태 확인 필요'
-        except localrig.Notice as exc:
-            return str(exc)
+        except localrig.Notice:
+            return '대기 큐 조회 실패'
         except (ValueError, OSError, subprocess.SubprocessError):
             return '대기 큐 조회 실패'
     return None
@@ -228,70 +229,143 @@ def dynamic(name):
     return bool(re.fullmatch(r'team-[0-9a-f]{16}',name or ''))
 
 
-def migrate(output, progress, cancel):
+TRANSIENT = {'동적 팀 실행 중','Master 미완료 작업','작업 또는 입력·승인 대기','진행·보류 작업 확인 필요'}
+
+
+def master_guard(targets, active):
+    if any(dynamic(x['rigName']) and x['sessionStatus']=='running' for x in targets):
+        return '동적 팀 실행 중'
+    return updates.master_blocker(active)
+
+
+def migrate(output, progress, cancel, *, expected=None, journal=None, automatic=False):
+    if expected is not None and journal is None:
+        with v.lock(updates.directory()), v.lock(v.ROOT):
+            return migrate(output, progress, cancel, expected=expected, journal=updates.load(),
+                           automatic=automatic)
     active = require_pin()
+    if expected is not None and active!=expected:
+        raise RuntimeError('전용 버전 변경 감지')
     report = []
     targets = sorted(rows(output),key=lambda r:r.get('rigName')=='team-master')
+    if journal is not None:
+        names = {r.get('canonicalSessionName') for r in targets}
+        for key,item in list(journal['pending'].items()):
+            if key not in names:
+                updates.record(journal,key,item['target'],'좌석 사라짐 · 재시도 취소')
     if not targets:
         return ['보류 · 조회된 Codex 좌석 없음']
     for index,r in enumerate(targets,1):
         cancel()
         seat = r.get('canonicalSessionName') or r['logicalId']+'@'+r['rigName']
-        progress(f"{index}/{len(targets)}  {seat} 확인 중")
         name = r.get('rigName','')
-        if dynamic(name) and r['sessionStatus']=='running':
-            report.append(seat+' 보류 · 동적 팀 실행 중')
-            continue
-        if name=='team-master' and any('보류' in line or '중단' in line for line in report):
-            report.append(seat+' 보류 · 다른 좌석 적용 대기')
-            continue
+        master = name=='team-master'
+
+        def note(reason, defer=False):
+            return journal is not None and updates.record(journal,seat,active,reason,r if defer else None)
+
+        def hold(reason, defer=False):
+            scheduled = note('보류 · '+reason, defer)
+            report.append(seat+' 보류 · '+reason+(' · 유휴 시 재시도' if scheduled else ''))
+
+        if automatic:
+            item = journal['pending'].get(seat)
+            if not item:
+                continue
+            if (item['target']!=active or item['binding']!=updates.binding(r)
+                    or time.time()>=item['expires']):
+                note('대상 변경 또는 만료 · 재시도 취소')
+                continue
+        progress(f"{index}/{len(targets)}  {seat} 확인 중")
         if r['sessionStatus']!='running':
+            note('다음 실행 시 적용')
             report.append(seat+' 다음 실행 시 적용')
+            continue
+        if dynamic(name):
+            hold('동적 팀 실행 중')
             continue
         current_version = actual(r)
         if current_version in ('미확인', '확인 필요'):
-            report.append(seat+' 보류 · '+(resume_failure(r) or '버전 미확인'))
+            hold(resume_failure(r) or '버전 미확인')
             continue
+        if master:
+            reason = master_guard(targets,active)
+            if reason:
+                hold(reason,current_version!=active and reason in TRANSIENT)
+                continue
         if current_version==active:
+            note('일치')
             report.append(seat+' 일치')
             continue
         blocker = seat_blocker(r)
         if blocker:
-            report.append(seat+' 보류 · '+blocker)
+            hold(blocker,blocker in TRANSIENT)
             continue
+        if automatic:
+            blocker = updates.automatic_blocker(r)
+            if blocker:
+                hold(blocker,True)
+                continue
+            v.verify_staged(v.ROOT,active)
         progress(seat+' 대화 유지 재시작 검사')
         cmd = restart_command(seat)
         reason = plan_refusal(output,cmd,active)
         if reason:
+            # The CLI can include raw diagnostics. Store only a known category.
+            category = next((key for key in ('CODEX_HOME','settings_drift','--add-dir','대화','외부 세션',
+                                              '전용 실행기','PID','실행 옵션') if key in reason), '원인 확인 필요')
+            note('계획 보류 · '+category)
             report.append(seat+' 보류 '+reason)
             if 'CODEX_HOME' in reason and sys.platform=='darwin':
                 report.append('데몬 재시작 후 원인 확인을 다시 실행하세요.')
             continue
-        def current():
-            return next((x for x in rows(output) if x['nodeId']==r['nodeId']),None)
-        x = current()
-        if (not x or not idle(x) or x['resumeToken']!=r['resumeToken'] or
-                x['identityVerdict']['evidence']['observedPid']!=r['identityVerdict']['evidence']['observedPid']
+
+        def current(live):
+            return next((x for x in live if x['nodeId']==r['nodeId']),None)
+
+        live = rows(output)
+        x = current(live)
+        if (not x or x.get('canonicalSessionName')!=seat or x.get('resumeToken')!=r['resumeToken']
+                or updates.binding(x)!=updates.binding(r) or not ready(x)
+                or x['identityVerdict']['evidence']['observedPid']!=r['identityVerdict']['evidence']['observedPid']
                 or require_pin()!=active):
-            report.append(seat+' 변경 감지로 보류')
+            hold('변경 감지')
             continue
+        reason = seat_blocker(x) or (master and master_guard(live,active))
+        if reason:
+            hold(reason,reason in TRANSIENT)
+            continue
+        if automatic:
+            reason = updates.automatic_blocker(x)
+            if reason:
+                hold(reason,True)
+                continue
+            if time.time()>=item['expires'] or not (updates.TEAMS/'enabled').is_file():
+                note('만료 또는 서비스 중지 · 재시도 취소')
+                continue
         cancel()
+        note('대화 유지 재시작 요청')
         try:
             result = json.loads(output(*cmd,'--reason','Herdr Codex '+active))
             if not result.get('ok'):
                 raise RuntimeError(result.get('code','restart failed'))
             for _ in range(15):
-                y = current()
-                if y and ready(y) and y['resumeToken']==r['resumeToken'] and actual(y)==active and y['identityVerdict']['evidence']['observedPid']!=r['identityVerdict']['evidence']['observedPid']:
+                y = current(rows(output))
+                if (y and ready(y) and y.get('canonicalSessionName')==seat
+                        and y.get('rigId')==r.get('rigId') and y.get('resumeType')=='codex_id'
+                        and y.get('resumeToken')==r['resumeToken'] and actual(y)==active
+                        and y['identityVerdict']['evidence']['observedPid']!=r['identityVerdict']['evidence']['observedPid']):
+                    note('대화·버전 확인')
                     report.append(seat+' '+active+' 확인')
                     break
                 time.sleep(1)
             else:
                 raise RuntimeError('대화 또는 실행 버전 미확인')
-        except (RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+        except (RuntimeError, ValueError, KeyError, OSError, localrig.Notice, subprocess.SubprocessError) as exc:
+            note('재시작 결과 확인 필요')
             detail = str(exc)[:180]
             try:
-                last = current()
+                last = current(rows(output))
                 if last:
                     detail = resume_failure(last) or detail
                     if (ready(last) and last.get('resumeToken') == r['resumeToken']
@@ -300,4 +374,6 @@ def migrate(output, progress, cancel):
             except (RuntimeError, ValueError, OSError, subprocess.SubprocessError, localrig.Notice):
                 pass
             return report+[seat+' 이후 적용 중단',detail]
+        if automatic:
+            break
     return report

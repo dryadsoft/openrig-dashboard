@@ -6,6 +6,7 @@ import sys
 import fleet_codex as fleet
 import versions
 import recovery
+import seat_updates
 import runtime_registry as runtimes
 
 SOURCE = "npm" if versions.TARGET==versions.LINUX else "Homebrew"
@@ -101,6 +102,13 @@ def menu(data, report, held, section='', follow=''):
     if section in ('codex', 'codex_versions', 'codex_seats'):
         options = actions(data, report)
         seats = [(k, label) for k, label in options if k in ('diagnose', 'apply', 'restart')]
+        if (seat_updates.directory()/'state.json').exists():
+            seats.append(('update_history','좌석별 적용 기록'))
+            try:
+                if seat_updates.load()['pending']:
+                    seats.append(('cancel_updates','자동 재시도 취소'))
+            except (OSError,ValueError,KeyError):
+                pass
         if section == 'codex':
             labels = [('codex_versions', '버전 관리')]
             if seats:
@@ -235,7 +243,8 @@ def diagnose(data, output, progress):
     if not pinned:
         lines.append('전용 경로 미적용 · 데몬 재시작 필요')
     home_drift = False
-    for r in fleet.rows(output):
+    targets = fleet.rows(output)
+    for r in targets:
         if r['sessionStatus']!='running':
             continue
         version = fleet.actual(r)
@@ -248,6 +257,10 @@ def diagnose(data, output, progress):
             continue
         reason = fleet.plan_refusal(output, fleet.restart_command(seat), active)
         blocker = fleet.seat_blocker(r)
+        if fleet.dynamic(r['rigName']):
+            blocker = '동적 팀 실행 중'
+        elif r['rigName']=='team-master':
+            blocker = fleet.master_guard(targets,active) or blocker
         if blocker:
             lines.append(seat+' · '+blocker)
         if reason:
@@ -261,6 +274,9 @@ def diagnose(data, output, progress):
     return lines
 
 
+RETRY_NOTICE = '관리 서비스가 작업 중인 좌석을 24시간 내 유휴 시 자동 재시작합니다. 같은 대화와 버전에만 적용합니다.'
+
+
 def confirm(action,data, guided_run=False):
     current, installed, previous, pinned = data
     target = {'update':installed,'rollback':previous,'apply':current}[action]
@@ -270,7 +286,9 @@ def confirm(action,data, guided_run=False):
         lines += ['주의  이 버전에서 Build·QA 복구 실패 이력 있음',
                   '오류  Cannot confirm --add-dir']
     if pinned or guided_run:
-        lines.append('버전이 다른 유휴 좌석만 재시작합니다. 작업 중인 좌석은 보류합니다.')
+        lines.append('버전이 다른 유휴 좌석만 재시작합니다.')
+        if (seat_updates.TEAMS/'enabled').is_file():
+            lines.append(RETRY_NOTICE)
     else:
         lines.append('전용 버전만 변경합니다. 실행 중인 좌석은 유지합니다.')
     return lines
@@ -310,10 +328,10 @@ def execute(action,data,output,progress,cancel):
     prefix = '3/3  ' if action=='update' else ''
     progress(prefix+'좌석별 적용 상태 확인 중')
     try:
-        report = fleet.migrate(output,lambda msg:progress(prefix+msg),cancel)
+        report = fleet.migrate(output,lambda msg:progress(prefix+msg),cancel,expected=target)
     except (localrig.Notice,RuntimeError,ValueError,KeyError,OSError,subprocess.SubprocessError,KeyboardInterrupt) as exc:
         return [f'전용 버전  {target} · 좌석 적용 중단',str(exc)[:120] or '취소됨', '새로고침으로 좌석 상태를 확인하세요.']
-    pending = any(any(word in line for word in ('보류','중단','다음 실행')) for line in report)
+    pending = any(any(word in line for word in ('보류','중단')) for line in report)
     return [f'전용 버전  {target}', '일부 좌석 적용 대기' if pending else '좌석 적용 완료']+report
 
 
@@ -349,7 +367,7 @@ def guided(data, output, progress, cancel, approve, restart_first=False):
         recovery.restart_stamp(cancel, summary)
         if not approve('데몬 재시작 및 좌석 적용', summary + [
                 '이 장비의 연결이 잠시 끊깁니다.',
-                '복구 후 유휴 좌석에 Codex '+target+'을 적용합니다.']):
+                '복구 후 유휴 좌석에 Codex '+target+'을 적용합니다.', RETRY_NOTICE]):
             return ['데몬 재시작 취소 · 좌석 적용 대기'] + log, 'restart'
         if info() != current:
             raise localrig.Notice('버전 또는 데몬 상태 변경 · 다시 확인하세요.')

@@ -555,13 +555,22 @@ class Manager:
             require(marker.is_file(),'먼저 bootstrap을 완료하세요')
             while marker.is_file():
                 try:
-                    self.tick()
+                    import seat_updates
+                    import versions
+                    with versions.lock(seat_updates.directory()):
+                        self.tick()
                     (self.store.root/'heartbeat').write_text(str(time.time()))
                 except Exception as exc:
                     if once:
                         raise
                     detail = str(exc) if isinstance(exc,(ValueError,localrig.Notice)) else type(exc).__name__
                     print(detail[:250],file=sys.stderr,flush=True)
+                else:
+                    if self.store.root == seat_updates.TEAMS:
+                        try:
+                            seat_updates.retry()
+                        except Exception as exc:
+                            print('Codex 재시도 확인 필요 · '+type(exc).__name__,file=sys.stderr,flush=True)
                 if once:
                     break
                 time.sleep(10)

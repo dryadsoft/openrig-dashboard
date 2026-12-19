@@ -1071,6 +1071,14 @@ def management_panel(win,dedicated=False):
                     issues=[]
                     result=recovery.continuity_report(progress,issues)
                     if issues: follow='sessions'
+                elif action=='update_history':
+                    selected=action
+                    result=mg.seat_updates.lines()
+                elif action=='cancel_updates':
+                    if confirm(title,['이 장비에서 대기 중인 Codex 자동 재시도를 모두 취소합니다.']):
+                        mg.seat_updates.cancel_pending()
+                        selected='update_history'
+                        result=mg.seat_updates.lines()
                 elif action=='diagnose':
                     result=mg.diagnose(data,fleet.output,progress)
                     follow=mg.next_step(data,result)
