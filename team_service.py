@@ -9,7 +9,23 @@ import sys
 LABEL = 'local.openrig.dashboard.teams'
 
 
-def render(platform, root, executable, search_path, *, runtime=False, promote=False):
+def render(platform, root, executable, search_path, *, runtime=False, promote=False, login=False):
+    if login:
+        if platform not in ('darwin','linux') or runtime or promote:
+            raise ValueError('로그인 복구는 별도 옵션으로 실행하세요')
+        if platform=='linux':
+            return '\n'.join(['[Unit]', 'Wants=openrig-daemon.service',
+                              'After=openrig-daemon.service rig-leads.service', '',
+                              '[Service]', 'TimeoutStartSec=15min',
+                              'ExecStartPre=/usr/bin/python3 -IB %h/.config/openrig-dashboard/login_entry.py',''])
+        home = Path.home()
+        script = home/'.config/openrig-dashboard/login_entry.py'
+        logs = home/'Library/Logs/local.openrig.dashboard.login'
+        return plistlib.dumps(dict(Label='local.openrig.dashboard.login',
+            ProgramArguments=[executable,'-IB',str(script)], RunAtLoad=True,
+            EnvironmentVariables={'PATH':search_path}, Umask=0o077,
+            KeepAlive={'SuccessfulExit':False}, ThrottleInterval=30,
+            StandardOutPath=str(logs)+'.Out.log',StandardErrorPath=str(logs)+'.Error.log')).decode()
     script = str(root / 'team_manager.py')
     args = [executable, '-B', script, 'serve', '--once']
     if promote and not runtime:
@@ -45,6 +61,7 @@ def render(platform, root, executable, search_path, *, runtime=False, promote=Fa
 if __name__ == '__main__':
     # Pin the tool locations without exporting the user's entire environment.
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--login',action='store_true')
     parser.add_argument('--runtime',action='store_true')
     parser.add_argument('--promote',action='store_true')
     options = parser.parse_args()
@@ -60,4 +77,4 @@ if __name__ == '__main__':
         if found and os.path.isabs(found):
             dirs.append(str(Path(found).parent))
     path = os.pathsep.join(dict.fromkeys(dirs+['/usr/bin','/bin','/usr/sbin','/sbin']))
-    print(render(sys.platform,Path(__file__).resolve().parent,sys.executable,path,runtime=options.runtime,promote=options.promote))
+    print(render(sys.platform,Path(__file__).resolve().parent,sys.executable,path,runtime=options.runtime,promote=options.promote,login=options.login))
