@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 
+import localrig
 from team_batch import UNSAFE
 from team_rig import require
 from team_workspace import _git
@@ -93,20 +94,65 @@ def sandbox(cwd,args,dependencies=None,*,sdk=None):
     return result+['--bind',str(cwd),str(cwd),'--chdir',str(cwd),'--',*args]
 
 
+def manifests(root):
+    """Resolve common npm/Yarn workspace layouts without following external paths."""
+    names = {'package.json','package-lock.json','npm-shrinkwrap.json','yarn.lock',
+             'pnpm-lock.yaml','pnpm-workspace.yaml','bun.lock','bun.lockb'}
+    manifest = root/'package.json'
+    if not manifest.exists():
+        return names
+    require(manifest.resolve()==manifest and manifest.is_file(),'프로젝트 의존성 경로 확인 필요')
+    config = json.loads(manifest.read_text())
+    require(isinstance(config,dict),'package.json 형식 확인 필요')
+    groups = config.get('workspaces',[])
+    if isinstance(groups,dict):
+        groups = groups.get('packages')
+    require(isinstance(groups,list),'workspace 정의 확인 필요')
+    for group in groups:
+        require(isinstance(group,str) and re.fullmatch(r'(?:[A-Za-z0-9_@.-]+/)*(?:[A-Za-z0-9_@.-]+|[*])',group)
+                and not {'.','..','node_modules','.git'}.intersection(group.split('/')),
+                'workspace 패턴 확인 필요')
+        base = root/Path(group).parent
+        require(base.resolve()==base,'workspace 경로 확인 필요')
+        for folder in root.glob(group):
+            require(folder.resolve()==folder,'workspace 외부 링크 확인 필요')
+            if (folder/'package.json').exists():
+                names.add(str(folder.relative_to(root)/'package.json'))
+    return names
+
+
 def dependencies(root):
     local = root/'node_modules'
+    require(not local.is_symlink(),'외부 의존성 폴더 확인 필요')
     if local.exists() or root.name!='worktree' or not (root.parent/'owner.json').is_file():
         return local
     import team_workspace
     source = Path(json.loads((root.parent/'owner.json').read_text())['project'])
     require(team_workspace.verify_owner(root.parent.parent,root.parent.name,source)==root,
             '의존성 원본 확인 필요')
-    for name in ('package.json','package-lock.json','yarn.lock','pnpm-lock.yaml'):
+    for name in manifests(root) | manifests(source):
         a,b = root/name,source/name
-        if a.exists() or b.exists():
-            require(a.resolve()==a and b.resolve()==b and a.read_bytes()==b.read_bytes(),
-                    '의존성 정의 변경 · 재설치 확인 필요')
+        if a.exists() or b.exists() or a.is_symlink() or b.is_symlink():
+            require(a.resolve()==a and b.resolve()==b and a.is_file() and b.is_file()
+                    and a.read_bytes()==b.read_bytes(),'의존성 정의 변경 · 재설치 확인 필요')
     return source/'node_modules'
+
+
+def node_preflight(root):
+    """Return data only. Never install packages or link into a persistent worktree."""
+    if not (root/'package.json').is_file():
+        return {}
+    try:
+        deps = dependencies(root)
+        require(deps.resolve()==deps and os.pathsep not in str(deps)
+                and str(deps).isprintable(),'의존성 경로 확인 필요')
+        if not deps.is_dir():
+            return dict(state='missing')
+        if deps.parent==root:
+            return dict(state='local')
+        return dict(state='shared',read_only_dependencies=str(deps))
+    except (OSError,RuntimeError,ValueError,TypeError,KeyError,localrig.Notice):
+        return dict(state='unverified')
 
 
 def link_dependencies(root,cwd):
@@ -120,6 +166,10 @@ def link_dependencies(root,cwd):
 def execute(cwd,args,deps,name,*,sdk=None,timeout=120):
     env = {'HOME':str(cwd),'TMPDIR':str(cwd),'LANG':'en_US.UTF-8','CI':'true','NO_COLOR':'1',
            'PATH':str(Path(args[0]).parent)+':/usr/bin:/bin','npm_config_offline':'true'}
+    if deps:
+        require(deps.resolve()==deps and os.pathsep not in str(deps),'의존성 실행 경로 확인 필요')
+        env['NODE_PATH'] = str(deps)
+        env['PATH'] += os.pathsep+str(deps/'.bin')
     with tempfile.TemporaryFile() as log:
         proc = subprocess.Popen(sandbox(cwd,args,deps,sdk=sdk),cwd=cwd,env=env,stdin=subprocess.DEVNULL,
                                 stdout=log,stderr=subprocess.STDOUT,start_new_session=True)

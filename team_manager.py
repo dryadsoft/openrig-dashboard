@@ -19,6 +19,7 @@ import team_advisors
 import team_tools
 import team_seats
 import team_policy
+from team_policy import queue_id
 import team_lessons
 import team_workspace
 import team_routes
@@ -97,11 +98,6 @@ def receipt(queue_id):
     item = localrig.rig('queue', 'show', queue_id, '--full')
     require(item['qitemId'] == queue_id, '큐 ID 불일치')
     return item
-
-
-def queue_id(task, kind):
-    extra = team_policy.retry_suffix(task,kind)
-    return 'qitem-%s-%s%s-%s' % (task['id'], task['attempt'], extra, kind)
 
 
 PAIR_REQUEST = re.compile(
@@ -339,7 +335,7 @@ class Ledger:
                     t.get('ops_approved'),'추가 검사 증거 누락')
         if verdict=='reject':
             return self.save(t, 'reject', state='dispatch', feedback=reason,
-                             result=None, qa_retry=None, qa_after=None, attempt=t['attempt']+1)
+                             result=None, qa_retry=None, qa_after=None, review_round=None, attempt=t['attempt']+1)
         require(verdict=='approve' and team_workspace.digest(self.cwd(t))==digest,
                 '제출 이후 변경됨 · 재검증 필요')
         if t.get('qa_retry'):
@@ -747,17 +743,28 @@ class Manager:
         key = queue_id(t,phase)
         name = MASTER if role=='master' else t['name']
         seat = self.rig.address(name,role)
-        payload = team_policy.work(t,phase)
         if key not in t.get('sent',[]):
-            if role not in ('master','lead') and seat not in self.live and t.get('route') not in ('solo','contract'):
+            start = role not in ('master','lead') and seat not in self.live and t.get('route') not in ('solo','contract')
+            if start:
                 require(self.available>0,'좌석 한도 대기')
+            if phase in ('build','review','qa') and t.get('route') in ('team','solo'):
+                import team_checks
+                # Pin each payload before enqueue. Never rebuild receipts from live paths.
+                sample = team_checks.node_preflight(self.store.cwd(t))
+                recorded = t.get('preflights',{})
+                if key not in recorded:
+                    t = self.store.save(t,'preflight',preflights={**recorded,key:sample})
+                else:
+                    require(recorded[key]==sample,'전송 대기 중 의존성 변경 · 기존 큐 확인 필요')
+            payload = team_policy.work(t,phase)
+            if start:
                 self.available-=1
                 self.rig.start_member(name,role)
             self.deliver(name,role,key,payload)
             t=self.store.save(t,'route',sent=[*t.get('sent',[]),key])
             return t,None
         row=receipt(key)
-        data = team_policy.response(row,key,seat,payload,allow_blocked=t.get('route') in ('doc','solo','contract'))
+        data = team_policy.response(row,key,seat,team_policy.work(t,phase),allow_blocked=t.get('route') in ('doc','solo','contract'))
         if data:
             team_profiles.measure(self.store.home,t,phase,role,row,data)
         return t,data
@@ -821,17 +828,12 @@ class Manager:
                     and t['result']['digest']==t['frozen'],'반려된 검증 결과 불일치')
         retry = dict(before=t['frozen'],review=verified['review'],reason=reason[:1200],
                      round=(t.get('qa_retry') or {}).get('round',0)+1)
-        if (cwd/'package.json').is_file() and not (cwd/'node_modules').exists():
-            import team_checks
-            try:
-                deps = team_checks.dependencies(cwd)
-                if deps.is_dir() and deps.resolve()==deps:
-                    retry['read_only_dependencies'] = str(deps)
-            except (OSError,ValueError,localrig.Notice,team_workspace.WorkspaceError):
-                pass
-        proposals = {k:v for k,v in t.get('proposals',{}).items() if k!='qa'}
+        repeat_review = team_policy.environment_review(verified)
+        review_round = retry['round'] if repeat_review else t.get('review_round')
+        proposals = {k:v for k,v in t.get('proposals',{}).items()
+                     if k!='qa' and not (repeat_review and k=='review')}
         return s.save(t,'retry_qa',state='running',phase='checks',qa_retry=retry,qa_after=None,
-                      qa_resume=False,qa_hold=None,qa_format=False,evidence={},result=None,
+                      review_round=review_round,qa_resume=False,qa_hold=None,qa_format=False,evidence={},result=None,
                       proposals=proposals,recommended={},feedback=original.get('feedback'))
 
     def coordinate(self,t):
@@ -875,6 +877,12 @@ class Manager:
             proposals=dict(t.get('proposals',{}))
             for role in ('review','qa'):
                 if role=='qa' and t.get('qa_retry') and queue_id(t,role) not in t['sent']:
+                    if t.get('review_round')==t['qa_retry']['round']:
+                        if 'review' not in responses:
+                            return
+                        if t['qa_retry']['review']!=responses['review']:
+                            require(team_workspace.digest(cwd)==t['frozen'],'재검증 전 코드 변경')
+                            t = s.save(t,'fresh_review',qa_retry=dict(t['qa_retry'],review=responses['review']))
                     require(responses.get('review')==t['qa_retry']['review']
                             and team_workspace.digest(cwd)==t['qa_retry']['before']==t['frozen'],
                             '재검증 전 리뷰 또는 코드 변경')

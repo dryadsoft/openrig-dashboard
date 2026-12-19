@@ -40,7 +40,7 @@ def snapshot(task, previous, now, labels, inventories=None, testers=None):
         activity = None
     label = PHASE.get(phase,labels.get(state,state))
     if phase=='checks' and task.get('qa_retry'):
-        label = 'QA 재검증'
+        label = '리뷰·QA 재검증' if task.get('review_round')==task['qa_retry']['round'] else 'QA 재검증'
     if attempt>1 and phase:
         label = f'{attempt}차 '+label
     error = task.get('error') or ''

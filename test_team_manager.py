@@ -427,6 +427,42 @@ class VerificationRecovery(unittest.TestCase):
         self.assertIn('검증 이후 변경',self.current()['error'])
         self.assertNotIn(tm.queue_id(self.current(),'summary'),self.jobs)
 
+    def test_environment_review_rechecks_same_code_before_qa(self):
+        self.start_checks(3)
+        self.finish('review',status='BLOCKED',proof='missing runtime',cause='environment',digest=self.digest)
+        self.finish('qa',status='BLOCKED',proof='missing runtime',digest=self.digest,
+                    checks=dict(unit=dict(status='BLOCKED',proof='runtime')))
+        tick = self.manager.tick
+        tick()
+        self.judge()
+        tick()
+        tick()
+        t = self.current()
+        self.assertEqual(t['attempt'],3)
+        self.assertIn('-v1-review',tm.queue_id(t,'review'))
+        self.assertNotIn(tm.queue_id(t,'qa'),self.jobs)
+        self.finish('review',status='PASS',proof='fresh review',digest=self.digest)
+        tick()
+        body = json.loads(self.jobs[tm.queue_id(t,'qa')]['body'])
+        self.assertEqual(body['qa_retry']['review']['proof'],'fresh review')
+        self.finish('qa',status='PASS',proof='reran',digest=self.digest,
+                    checks=dict(unit=dict(status='PASS',proof='ok')))
+        tick()
+        self.judge(True)
+        tick()
+        self.assertEqual(self.current()['state'],'approved',self.current()['error'])
+
+    def test_real_failure_overrides_environment_block(self):
+        self.start_checks()
+        self.finish('review',status='BLOCKED',proof='missing runtime',cause='environment',digest=self.digest)
+        self.finish('qa',status='BLOCKED',proof='partial',digest=self.digest,
+                    checks=dict(unit=dict(status='FAIL',cause='environment',proof='assertion')))
+        self.manager.tick()
+        self.judge()
+        self.manager.tick()
+        self.assertEqual(self.current()['attempt'],2)
+        self.assertFalse(self.current().get('qa_retry'))
+
     def test_dependencies_only_if_manifest_matches(self):
         import team_checks
         (self.project/'package.json').write_text('{}')
@@ -436,9 +472,18 @@ class VerificationRecovery(unittest.TestCase):
             subprocess.run(['git',*args],cwd=self.project,check=True)
         self.start_checks()
         work = self.store.cwd(self.current())
+        for phase in ('build','review','qa'):
+            body = json.loads(self.jobs[tm.queue_id(self.current(),phase)]['body'])
+            self.assertEqual(body['node_preflight']['read_only_dependencies'],str(self.project/'node_modules'))
+            self.assertIn('NODE_PATH',body['instruction'])
         self.checks(malformed=True)
-        self.assertEqual(self.current()['qa_retry']['read_only_dependencies'],str(self.project/'node_modules'))
         self.assertFalse((work/'node_modules').exists())
         (self.project/'package.json').write_text('{"changed":true}')
         with self.assertRaises(tm.localrig.Notice):
             team_checks.dependencies(work)
+        self.manager.tick()
+        task = self.current()
+        new = json.loads(self.jobs[tm.queue_id(task,'qa')]['body'])
+        self.assertEqual(new['node_preflight'],dict(state='unverified'))
+        self.assertNotIn('read_only_dependencies',new['qa_retry'])
+        self.assertEqual(tm.team_policy.work(task,'review')['node_preflight']['state'],'shared')

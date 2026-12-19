@@ -6,7 +6,8 @@ import unittest
 
 import team_checks
 from localrig import Notice
-from test_team_workspace import repository
+from test_team_workspace import repository, git
+import team_workspace
 
 
 class Checks(unittest.TestCase):
@@ -50,3 +51,42 @@ class Case(unittest.TestCase):
     def test_refuse_other_commands(self):
         with self.assertRaises(Notice):
             team_checks.run(self.root,'echo unexpected')
+
+    def test_workspace_and_lockfile_drift_fail_closed(self):
+        (self.root/'package.json').write_text('{"workspaces":["packages/*"]}')
+        (self.root/'yarn.lock').write_text('lock')
+        (self.root/'packages/app').mkdir(parents=True)
+        (self.root/'packages/app/package.json').write_text('{}')
+        git(self.root,'add','.')
+        git(self.root,'commit','-m','dependencies')
+        work = team_workspace.prepare(self.root.parent/'tasks','demo',self.root)
+        self.assertEqual(team_checks.node_preflight(work),dict(state='missing'))
+        (self.root/'node_modules').mkdir()
+        self.assertEqual(team_checks.node_preflight(work)['state'],'shared')
+        for name in ('yarn.lock','packages/app/package.json'):
+            (work/name).write_text('changed')
+            self.assertEqual(team_checks.node_preflight(work),dict(state='unverified'))
+            git(work,'restore',name)
+        (work/'node_modules').symlink_to(self.root/'node_modules')
+        self.assertEqual(team_checks.node_preflight(work),dict(state='unverified'))
+
+    @unittest.skipUnless(shutil.which('node'),'requires Node')
+    def test_shared_module_is_read_only_in_check_process(self):
+        (self.root/'package.json').write_text('{}')
+        git(self.root,'add','package.json')
+        git(self.root,'commit','-m','manifest')
+        work = team_workspace.prepare(self.root.parent/'tasks','demo',self.root)
+        deps = self.root/'node_modules'
+        deps.mkdir()
+        module = deps/'demo.js'
+        module.write_text('module.exports=42')
+        with tempfile.TemporaryDirectory() as temp:
+            cwd = Path(temp).resolve()
+            script = """const fs=require('fs'), assert=require('assert');
+assert.equal(require('demo'),42);
+assert.throws(()=>fs.writeFileSync(require.resolve('demo'),'bad'));
+assert.throws(()=>fs.writeFileSync(process.env.NODE_PATH+'/new','bad'));"""
+            team_checks.execute(cwd,[shutil.which('node'),'-e',script],
+                                team_checks.dependencies(work),'read-only')
+        self.assertEqual(module.read_text(),'module.exports=42')
+        self.assertFalse((work/'node_modules').exists())

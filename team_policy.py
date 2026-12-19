@@ -229,13 +229,24 @@ def validate_plan(result):
 
 
 def retry_suffix(task,phase):
+    if phase=='review' and task.get('review_round'):
+        return '-v'+str(task['review_round'])
     if task.get('qa_retry') and phase in ('qa','summary','verdict'):
         return '-v'+str(task['qa_retry']['round'])
     return ''
 
 
+def queue_id(task, kind):
+    return 'qitem-%s-%s%s-%s' % (task['id'], task['attempt'], retry_suffix(task,kind), kind)
+
+
+def environment_review(evidence):
+    review = evidence.get('review',{})
+    return review.get('status')=='BLOCKED' and review.get('cause')=='environment'
+
+
 def qa_blocked(evidence):
-    return (evidence.get('review',{}).get('status')=='PASS'
+    return ((evidence.get('review',{}).get('status')=='PASS' or environment_review(evidence))
             and any(entry.get('status')=='BLOCKED' for entry in evidence.values())
             and all(entry.get('status') in ('PASS','BLOCKED') for entry in evidence.values()))
 
@@ -276,12 +287,38 @@ def work(task, phase):
         return message(task,phase,'Plan the scoped implementation. The manager will dispatch Build, Review and QA.',
                        dict(instructions='implementation and verification steps'),**info)
     info.update(instructions=task['instructions'])
-    if retry_suffix(task,phase):
+    if phase=='review' and task.get('review_round'):
+        info['review_round'] = task['review_round']
+    if phase!='review' and retry_suffix(task,phase):
         info['qa_retry'] = task['qa_retry']
         if phase!='qa':
             info['host_digest_after'] = task['qa_after']
+    guidance = ''
+    if phase in ('build','review','qa'):
+        key = queue_id(task,phase)
+        preflight = task.get('preflights',{}).get(key)
+        if preflight is not None:
+            if phase!='build':
+                guidance = (' If only the environment prevents verification, set status BLOCKED, '
+                            'add "cause":"environment" and concrete proof. Real code or assertion '
+                            'failures must be FAIL even if other checks are blocked. Never weaken checks.')
+            if phase=='qa' and 'qa_retry' in info:
+                # Preserve old signed requests. Newly issued retries use the latest preflight.
+                info['qa_retry'] = dict(info['qa_retry'])
+                info['qa_retry'].pop('read_only_dependencies',None)
+                if preflight.get('read_only_dependencies'):
+                    info['qa_retry']['read_only_dependencies'] = preflight['read_only_dependencies']
+            if preflight:
+                info['node_preflight'] = preflight
+                guidance += (' Use only node_preflight for dependency availability. No installation, '
+                             'network, persistent links or writes to dependencies.')
+                if preflight['state']=='shared':
+                    guidance += (' For checks use read_only_dependencies as NODE_PATH and its .bin '
+                                 'on PATH for the check process only. Resolve workspace sources from '
+                                 'this worktree, never original workspace links. Stop reuse if manifests '
+                                 'or lockfiles change or source isolation cannot be verified.')
     if phase=='build':
-        return message(task,phase,'Make the requested local change and verify it. Freeze files before responding.',
+        return message(task,phase,'Make the requested local change and verify it. Freeze files before responding.'+guidance,
                        dict(summary='changed files and checks or exact blocker'),**info)
     info.update(digest=task['frozen'],build=task['build'])
     status = dict(status='PASS', proof='actual independent verification details')
@@ -298,10 +335,10 @@ def work(task, phase):
                     'use only verified local read_only_dependencies via process-local lookup if permitted. '
                     'No installs, symlinks, permission changes, network or weaker substitute tests. '
                     'Return exactly the response.checks keys, excluding review and qa. Keep unavailable '
-                    'checks BLOCKED with a concrete reason and required decision.',
+                    'checks BLOCKED with a concrete reason and required decision.'+guidance,
                     dict(digest=task['frozen'],**status,**extra),**info)
         return message(task,phase,'Independently inspect the worktree. Run applicable tests, record '
-                       'the real evidence, use FAIL or BLOCKED for missing checks. Return this exact digest.',
+                       'the real evidence, use FAIL or BLOCKED for missing checks. Return this exact digest.'+guidance,
                        dict(digest=task['frozen'],**status,**extra),**info)
     info.update(evidence=task['evidence'])
     if phase=='summary':
@@ -337,6 +374,8 @@ def check_evidence(task, phase, data):
                 or not isinstance(entry.get('proof'),str) or not entry['proof'].strip()):
             raise EvidenceFormatError('검증 근거 누락')
         result[key] = dict(status=entry['status'],proof=entry['proof'])
+        if entry['status']=='BLOCKED' and entry.get('cause')=='environment':
+            result[key]['cause'] = 'environment'
     return result
 
 
