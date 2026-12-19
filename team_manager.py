@@ -179,7 +179,7 @@ class Ledger:
             new.pop('chat_decision',None)
         new.update(version=version+1, updated=time.time(), error=changes.get('error',''))
         with self.db:
-            if action in ('chat_approved','chat_rejected','qa_resume'):
+            if action in ('chat_approved','chat_rejected','qa_resume','environment_request'):
                 result = self.db.execute('INSERT OR IGNORE INTO chat_replies VALUES (?)',(changes['chat_turn'],))
                 require(result.rowcount,'이미 처리한 응답입니다')
             if version:
@@ -406,6 +406,15 @@ def submit(job, report):
     enqueue(MASTER_SEAT, queue_id(body,'result'), body, 'team-result')
 
 
+def team_validation_busy(root):
+    with (root.parent/'validation.lock').open('a') as lock:
+        try:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        return False
+
+
 class Manager:
     def __init__(self, ledger, rig=None, teams=3, seats=8):
         self.store = ledger
@@ -466,6 +475,16 @@ class Manager:
             import team_chat
             require(unattended and t['project'] in projects.load()[1],'등록 경로 또는 무인 서비스 확인 필요')
             return team_chat.apply(s,t)
+        if unattended and state=='interrupted' and t.get('validation')=='running':
+            if time.time()-t['updated']>120 and not team_validation_busy(s.cwd(t)):
+                return s.save(t,'environment_hold',validation='failed',error=t['error'],
+                              validation_reason='검증 준비 중단 · 재요청 필요')
+            return
+        if unattended and state=='interrupted' and t.get('validation')=='requested':
+            import team_validation
+            require(t['project'] in projects.load()[1] and self.rig.status(name)=='ready',
+                    '검증 환경 준비 대상 확인 필요')
+            return team_validation.start_worker(s,t)
         if unattended and state=='interrupted' and t.get('qa_resume'):
             require(self.rig.status(name)=='ready','기존 팀 확인 필요')
             return self.retry_qa(t,t['qa_hold'],malformed=t.get('qa_format',False))
@@ -803,7 +822,24 @@ class Manager:
             return s.save(t,'approve',state='approved',evidence=checks,result=result,reason=data['reason'])
         return s.save(t,'stopped',state='archived',evidence=checks,result=result,report=data['reason'])
 
-    def retry_qa(self,t,reason,*,malformed=False,original=None):
+    def resume_verified_environment(self,t,proof):
+        """Explicit host recovery only. Never replace a FAIL with a PASS."""
+        import team_validation
+        require(self.rig.unattended and t.get('unattended') and t['state']=='interrupted'
+                and t.get('phase')=='verdict' and t['attempt']==3 and not t.get('qa_retry')
+                and t.get('error')=='3회 반려 · 자동 재시도 중단'
+                and self.rig.status(t['name'])=='ready','검증 환경 복구 대상 확인 필요')
+        previous = [h['data']['feedback'] for h in self.store.history(t['id'])
+                    if h['action']=='reject' and h['data'].get('attempt')==t['attempt']]
+        require(len(previous)==1 and queue_id(t,'verdict') in t['sent'],'기존 차수 기록 확인 필요')
+        original = dict(t,feedback=previous[0])
+        _,verdict = self.exchange(original,'verdict','master')
+        require(verdict and verdict.get('verdict')=='reject' and verdict.get('reason')==t['feedback']
+                and verdict.get('digest')==t['frozen'],'기존 반려 기록 확인 필요')
+        team_validation.validate_recovery(t,self.store.cwd(t),proof)
+        return self.retry_qa(t,verdict['reason'],original=original,recovery=proof)
+
+    def retry_qa(self,t,reason,*,malformed=False,original=None,recovery=None):
         # Reconstruct the original review body without changing the ledger until all checks pass.
         original = original or t
         s = self.store
@@ -824,17 +860,25 @@ class Manager:
                 continue
             verified.update(team_policy.check_evidence(t,role,data))
         if not malformed:
-            require(verified==t['evidence']==t['result']['checks'] and team_policy.qa_blocked(verified)
+            require(verified==t['evidence']==t['result']['checks']
+                    and (team_policy.qa_blocked(verified) or recovery is not None)
                     and t['result']['digest']==t['frozen'],'반려된 검증 결과 불일치')
         retry = dict(before=t['frozen'],review=verified['review'],reason=reason[:1200],
                      round=(t.get('qa_retry') or {}).get('round',0)+1)
+        feedback = original.get('feedback')
+        if recovery is not None:
+            retry['host_recheck'] = recovery
+            feedback = ('Host isolated diagnostics only. Prior Production Loop FAIL remains. '
+                        'Recheck the same candidate independently, including the formal gate and '
+                        'device evidence. No approval based on diagnostics or boot status alone. '
+                        'Local node_modules now resolve to the candidate. '+encode(recovery))
         repeat_review = team_policy.environment_review(verified)
         review_round = retry['round'] if repeat_review else t.get('review_round')
         proposals = {k:v for k,v in t.get('proposals',{}).items()
                      if k!='qa' and not (repeat_review and k=='review')}
         return s.save(t,'retry_qa',state='running',phase='checks',qa_retry=retry,qa_after=None,
-                      review_round=review_round,qa_resume=False,qa_hold=None,qa_format=False,evidence={},result=None,
-                      proposals=proposals,recommended={},feedback=original.get('feedback'))
+                      review_round=review_round,validation=None,qa_resume=False,qa_hold=None,qa_format=False,evidence={},result=None,
+                      proposals=proposals,recommended={},feedback=feedback)
 
     def coordinate(self,t):
         s=self.store

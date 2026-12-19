@@ -46,6 +46,7 @@ def help_text(client, verified):
             '$pj review <id> · 승인 질문 다시 열기',
             '  질문 확인 후 5분 안에 승인 또는 거절 입력',
             '$pj retry <id> · 보류된 검증 재개',
+            '$pj retry <id> environment · 환경 복구 후 재검증',
         ])
     return '\n'.join(lines).replace('$',prefix)
 
@@ -268,9 +269,19 @@ def handle(store, session, turn, prompt, *, client='codex', verified=False):
 
     arg = (command.group(1) or '').strip() if command else (implicit or text)
     if verified and arg.startswith('retry '):
-        key = arg[6:].strip()
+        key,_,mode = arg[6:].strip().partition(' ')
+        tm.require(mode in ('','environment'),'retry <id> 또는 retry <id> environment')
         tm.require(re.fullmatch('[a-f0-9]{16}',key),'$pj retry <id> 형식으로 입력하세요.')
         task = store.get(key)
+        if mode=='environment':
+            import team_validation
+            tm.require(task['project'] in paths and task['event'].startswith('pj-'+token+'-')
+                       and task.get('chat_origin') and team_validation.recovery_run(task)
+                       and task.get('validation') not in ('requested','running'),
+                       '같은 대화에서 환경 복구가 필요한 작업만 요청할 수 있습니다.')
+            store.save(task,'environment_request',validation='requested',chat_turn=token+'-'+turn,
+                       validation_reason=None,error=task['error'])
+            return '격리 환경 준비 접수 · '+key
         tm.require(task['project'] in paths and task['event'].startswith('pj-'+token+'-')
                    and task.get('chat_origin') and task.get('unattended') and task.get('qa_retry')
                    and task['state']=='interrupted' and task.get('qa_hold') and not task.get('qa_resume'),

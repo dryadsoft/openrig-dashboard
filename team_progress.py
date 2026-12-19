@@ -48,6 +48,9 @@ def snapshot(task, previous, now, labels, inventories=None, testers=None):
         label = {'archived':'완료','cancelled':'취소','duplicate':'중복 요청 정리'}[state]
     elif state=='closing':
         label = ('문서' if task.get('route')=='contract' else '개발')+' 승인 완료 · 팀 정리 '+('보류' if error else '중')
+    elif state=='interrupted' and task.get('validation') in ('requested','running'):
+        label = '격리 환경 준비 중'
+        error = ''
     elif state=='interrupted' and task.get('qa_hold') and not task.get('qa_resume'):
         label = 'QA 재검증 보류'
     elif task.get('qa_resume') and not error:
@@ -174,6 +177,13 @@ def report(store, paths, labels, history=False):
                 lines.append(f'  🟢 마지막 활동 {ago} 전')
             elif item['key'][1]:
                 lines.append('  활동 기록 없음')
+            if visible[key]['state']=='interrupted':
+                import team_validation
+                task = visible[key]
+                if team_validation.recovery_run(task) and task.get('validation') not in ('requested','running'):
+                    lines.append('  '+(task.get('validation_reason') or '검증 환경 준비 필요'))
+                    lines.append('  의존성 복제 · 필요한 가상 기기 부팅 · 실패 검사 재실행')
+                    lines.append('  $pj retry '+key+' environment')
             if visible[key].get('qa_retry') and visible[key]['state']=='interrupted':
                 detail = visible[key].get('error','').removeprefix('QA 재검증 보류 · ')
                 if detail:
