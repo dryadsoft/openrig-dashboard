@@ -215,7 +215,7 @@ def handle(store, session, turn, prompt, *, client='codex', verified=False):
         projects.check_folder(current)
         if pending and (text in GIT or arg.startswith(('request ','followup '))):
             return menu(rows,'프로젝트 선택 중 · 번호 입력 또는 cancel 후 다시 요청하세요')
-        if implicit and text.startswith(('$','/')):
+        if implicit and implicit.startswith('request [skill ') and text.startswith(('$','/')):
             skill = text.split()[0][1:]
             if not any((Path(current)/d/'skills'/skill/'SKILL.md').is_file()
                        for d in ('.agents','.codex','.claude')):

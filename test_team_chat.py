@@ -52,6 +52,17 @@ class Chat(unittest.TestCase):
         self.assertEqual(self.git('rev-parse','@{u}'),self.current()['frozen'])
         self.assertIn(self.key,self.say('결과 알려줘'))
 
+    def test_explicit_all_git_skill_without_project_install(self):
+        self.git('add','item')
+        body = self.say('$commit-push 변경된파일 모두 포함해.')
+        self.assertIn('승인 필요',body)
+        self.assertIn('unrelated',body)
+        task, = self.store.rows()
+        self.assertEqual((task['state'],task['suggestion']),('git_proposed','all-commit-push'))
+        self.assertFalse(task.get('git_consent'))
+        self.assertIn('거절 완료',self.say('거절'))
+        self.assertEqual(self.git('rev-parse','HEAD'),self.old)
+
     def test_staged_only_and_reject(self):
         self.git('add','item')
         body = self.say('$commit-push')
