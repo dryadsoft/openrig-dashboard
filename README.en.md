@@ -4,9 +4,9 @@
 
 # OpenRig Dashboard
 
-**Linux & macOS** · Herdr TUI · v2.16.2
+**Linux & macOS** · Herdr TUI · v2.16.3
 
-In unattended mode, use Q or T → N for Master answers, small documentation edits, a single Build worker or a full team. Use `commit push all changes` for the full working tree and dirty submodules. In T, press G to request another review and Y to approve. [Routing and Git approval](TEAMS.md#master-작업-분류)
+In unattended mode, use Q or T → N for Master answers, small documentation edits, a single Build worker or a full team. Use `commit push all changes` for the full working tree and dirty submodules. Type `approve` or `reject` in the Master conversation. Approved Git requests run after required checks pass. [Routing and Git approval](TEAMS.md#master-작업-분류)
 
 Unattended teams reuse scoped lessons after Lead review, Master approval and archival. Run `python3 team_lessons.py list` to inspect local entries. See [lesson handling](TEAMS.md#교훈-승계).
 
@@ -169,7 +169,7 @@ herdr plugin action invoke local.openrig.open
 | `M` | Open recovery and runtime update management |
 | `B` | Inspect blocked jobs, including Kernel |
 | `P` | Find, select or add a project |
-| `Q` | Draft a task for the Lead, review with Enter, submit with Y. The popup closes on success. |
+| `Q` | Reply in the Master conversation. For ordinary Leads, review with Enter and submit with Y. |
 | ← → | Page through a long confirmation |
 | `Tab` | Toggle seats and active jobs |
 | `R` | Refresh now |
@@ -183,7 +183,7 @@ Press `Q` in the seat list to draft a job for the Lead. Pressing `Enter` in that
 
 If Korean composition breaks on mobile, press `Tab` in the task prompt. After 350 ms of inactivity the prompt shows the draft and up to 12 recent input events, including deleted characters. `<` marks backspace and `_` marks space. The draft shows spaces as `·` and the row above shows up to eight trailing Unicode values. Review shows the original text. `Ctrl+U` clears both. Press `Tab` again to keep the draft and return to normal input. The event display is never saved or sent to the Lead.
 
-Press `Enter` to review the task, then `Y` to submit it. Repeated presses of `Enter` on the review screen cannot open a seat terminal. On the review or error screen, press `N` to return to the seat list or `Esc` or `X` to close the popup. If submission is unconfirmed, press `Tab` to check the queue.
+For ordinary Leads, press `Enter` to review the task, then `Y` to submit it. Repeated presses of `Enter` on the review screen cannot open a seat terminal. On the review or error screen, press `N` to return to the seat list or `Esc` or `X` to close the popup. If submission is unconfirmed, press `Tab` to check the queue.
 
 ### If submission takes a while
 
@@ -219,7 +219,7 @@ In the browser or scan results, use Space to toggle folders, Tab to review and C
 
 **Storage** · When `pj` or `$XDG_CONFIG_HOME/my-tui/config.json` (default `~/.config/my-tui/config.json`) exists, edits and removals affect the shared local `pj` catalog, including groups, order and color. Dashboard-only entries are backed up and merged on the first catalog edit. Selecting a project leaves pj settings and visit history unchanged. Without pj, Dashboard uses `~/.config/openrig-dashboard/projects.json` and requires no Node.js.
 
-The selection applies to all teams on this machine. Press `Q` in seat view, enter a task and press Enter to review the Lead, absolute path and request before confirming with Y. The path travels in the task body. The Lead keeps its working directory. Clearing the selection sends only the original request.
+The selection applies to all teams on this machine. For ordinary Leads, press `Q` in seat view, enter a task and press Enter to review the Lead, absolute path and request before confirming with Y. The path travels in the task body. The Lead keeps its working directory. Clearing the selection sends only the original request.
 
 ## Local behavior
 

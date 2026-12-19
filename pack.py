@@ -7,7 +7,7 @@ files=['login_entry.py', 'service_entry.py', 'service_setup.py', 'linux_host.py'
 for module in ('team_contract','team_batch','team_routes','team_delivery','seat_updates','team_login','runtime_compat','runtime_trial','team_advisors','team_lessons','team_manager','team_panel','team_policy','team_profiles','team_rig','team_switch','team_service','team_workspace'):
     files.extend([module+'.py','test_'+module+'.py'])
 files.append('TEAMS.md')
-dest=out/'OpenRig-Dashboard-2.16.2.zip'
+dest=out/'OpenRig-Dashboard-2.16.3.zip'
 with zipfile.ZipFile(dest,'w',zipfile.ZIP_DEFLATED) as z:
     for name in files:
         z.write(name,'OpenRig-Dashboard/'+name)
