@@ -312,6 +312,28 @@ class RecoveryTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(r.localrig.Notice):
                 r.session_plan(dict(selected,agentActivity=dict(hook,**change)),tile=())
 
+    def test_detached_stop_waits_for_same_hook_after_motion(self):
+        row = self.session_fixture()
+        hook = dict(rawEvent='Stop',evidenceSource='runtime_hook',state='unknown',
+                    generation='old',turnId='turn',eventSeq=12,eventAt='then')
+        row.update(agentActivity=hook)
+        moving = dict(row,terminalActive=True,agentActivity=dict(reason='window_activity_motion',
+                      evidenceSource='terminal_activity',state='running'))
+        key = ('team','dev.lead')
+        with patch.object(r.time,'sleep') as wait,patch.object(r,'idle_tile',return_value=()), \
+             patch.object(r.localrig,'run',side_effect=[row['canonicalSessionName'],'0 0 0','›',row['canonicalSessionName']]):
+            self.rows.side_effect = [{key:moving},{key:row}]
+            self.assertEqual(r.session_plan(row,tile=()),'stop')
+            wait.assert_called_once_with(1)
+            for last in (dict(row,agentActivity=dict(hook,turnId='other')),dict(row,pendingWorkCount=1),
+                         dict(row,terminalActive=True),dict(row,nodeId='new')):
+                self.rows.side_effect = [{key:moving},{key:last}]
+                with self.assertRaises(r.localrig.Notice):
+                    r.session_plan(row,tile=())
+            self.rows.side_effect = [{key:moving}]*4
+            with self.assertRaises(r.localrig.Notice):
+                r.session_plan(row,tile=())
+
     def test_sleep_label_requires_matching_registration(self):
         import json
         row = dict(seat('starter','dev.build',manual=True),canonicalSessionName='dev-build@starter',

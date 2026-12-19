@@ -521,8 +521,20 @@ def session_plan(selected, *, tile=None):
     """Check the exact local seat again, including jobs outside the dashboard filter."""
     localrig.local_only()
     name = selected['canonicalSessionName']
-    row = roster(None).get((selected['rigName'], selected['logicalId']))
+    key = selected['rigName'],selected['logicalId']
+    row = roster(None).get(key)
     batch = tile is not None
+    # A repaint can temporarily replace an idle Stop hook with a motion sample.
+    # Never accept motion as idle. Wait for the exact original hook, then run all checks.
+    if tile==() and selected.get('runtime')=='codex' and session_identity(selected,batch=True)[-1][0]=='stop':
+        for _ in range(3):
+            hook = (row or {}).get('agentActivity') or {}
+            if (not row or session_identity(row,batch=True)[:-1]!=session_identity(selected,batch=True)[:-1]
+                    or hook.get('reason')!='window_activity_motion'
+                    or hook.get('evidenceSource')!='terminal_activity'):
+                break
+            time.sleep(1)
+            row = roster(None).get(key)
     if (not row or not runtimes.adapter(row).supports('sleep')
             or row.get('runtime') != selected.get('runtime')
             or session_identity(row, batch=batch) != session_identity(selected, batch=batch)

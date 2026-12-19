@@ -327,6 +327,17 @@ class Rig:
         rig, rows = self._inventory(name, state)
         require(rig and (rig['lifecycleState'] == 'running' or self._intentional_partial(rig, rows, state)),
                 '실행 중인 관리 팀 확인 필요')
+        if state.get('unattended') is True and any(
+                (r.get('agentActivity') or {}).get('reason')=='window_activity_motion'
+                for r in rows.values() if r.get('runtime')=='codex'):
+            # Start only after a fresh, stable sample. Never authorize a stop from motion.
+            time.sleep(3)
+            rig, rows = self._inventory(name,state)
+            require(rig and (rig['lifecycleState']=='running' or self._intentional_partial(rig,rows,state)),
+                    '팀 상태 변경 · 다음 주기에 종료 재확인')
+            require(not any((r.get('agentActivity') or {}).get('reason')=='window_activity_motion'
+                            for r in rows.values() if r.get('runtime')=='codex'),
+                    '터미널 활동 감지 · 다음 주기에 종료 재확인')
         addresses = {self.address(name, role) for role in rows}
         require(all(not addresses.intersection((q.get('sourceSession'), q.get('destinationSession')))
                     for q in localrig.queue()), '연결된 작업 보호')
@@ -336,7 +347,10 @@ class Rig:
                     import team_agy
                     team_agy.verify(row,state['agy'][role],idle=True)
                     continue
-                require(recovery.session_plan(row) == 'stop', '사용 중인 좌석 보호')
+                # Detached unattended Codex seats may redraw after the same verified Stop event.
+                # An empty tile still requires zero clients and rechecks attachment after probing.
+                detached = state.get('unattended') is True and row.get('runtime')=='codex'
+                require(recovery.session_plan(row,tile=() if detached else None)=='stop','사용 중인 좌석 보호')
                 pid = row['identityVerdict']['evidence']['observedPid']
                 check_children(pid)
             else:
@@ -373,6 +387,11 @@ class Rig:
             fields = ('nodeId', 'sessionStatus', 'sessionStartedAt', 'resumeToken')
             require(all(all(fresh[k].get(f) == r.get(f) for f in fields) for k, r in rows.items()),
                     '스냅샷 이후 좌석 상태 변경')
+            if state.get('unattended') is True:
+                for role,row in rows.items():
+                    if row['sessionStatus']=='running' and row.get('runtime')=='codex':
+                        require(recovery.session_identity(row,batch=True)==
+                                recovery.session_identity(fresh[role],batch=True),'스냅샷 이후 작업 변경')
             state.pop('restore_attempt', None)
             state.update(snapshot=sid, stop_intent=True,
                          intended=[role for role,row in rows.items() if row['sessionStatus']=='running'])

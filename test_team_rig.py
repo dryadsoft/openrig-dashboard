@@ -205,3 +205,33 @@ class TeamRigTests(unittest.TestCase):
             self.rig.restore(self.name)
             run.assert_not_called()
             self.assertEqual(self.rig._state(self.name)['last_restore'],'499')
+
+    def test_unattended_stop_requires_detached_codex(self):
+        state = dict(launched=['lead'],unattended=True)
+        row = dict(sessionStatus='running',runtime='codex',identityVerdict=dict(evidence=dict(observedPid=12)))
+        with patch.object(self.rig,'_inventory',return_value=({'lifecycleState':'running'},{'lead':row})), \
+             patch('localrig.queue',return_value=[]),patch('team_rig.check_children'), \
+             patch('team_rig.recovery.session_plan',return_value='stop') as plan:
+            self.rig._safe_stop(self.name,state)
+            plan.assert_called_once_with(row,tile=())
+            self.rig._safe_stop(self.name,dict(state,unattended=False))
+            plan.assert_called_with(row,tile=None)
+
+    def test_new_turn_during_snapshot_prevents_down(self):
+        state = self.rig._state(self.name)
+        state.update(rigId='owned',launched=['lead'],unattended=True)
+        write_json(self.spec.parent/'owner.json',state)
+        row = dict(logicalId='orch.lead',sessionStatus='running',runtime='codex',nodeId='node',
+                   canonicalSessionName='orch-lead@'+self.name,rigId='owned',
+                   agentActivity=dict(rawEvent='Stop',evidenceSource='runtime_hook',generation='gen',
+                                      turnId='one',eventSeq=12,eventAt='now'))
+        changed = dict(row,agentActivity=dict(row['agentActivity'],turnId='two'))
+        sid = 'X'*26
+        plan = dict(ok=True,planOnly=True,snapshotSelection=dict(snapshotId=sid),
+                    targetNodes=[dict(nodeId='node')],nonTargetEffects=dict(mode='unchanged',affected=[]))
+        with patch.object(self.rig,'_safe_stop',side_effect=[{'lead':row},{'lead':changed}]), \
+             patch('localrig.run',side_effect=['Snapshot created: '+sid,sid+' manual complete ']), \
+             patch('localrig.rig',return_value=plan) as cli:
+            with self.assertRaisesRegex(localrig.Notice,'작업 변경'):
+                self.rig.stop(self.name)
+            self.assertEqual([call.args[0] for call in cli.call_args_list],['launch'])
