@@ -5,7 +5,7 @@ out=Path(sys.argv[1])
 out.mkdir(exist_ok=True,parents=True)
 from release_files import FILES
 files = [*FILES,'install.py','install.sh']
-dest=out/'OpenRig-Dashboard-2.20.2.zip'
+dest=out/'OpenRig-Dashboard-2.20.3.zip'
 with zipfile.ZipFile(dest,'w',zipfile.ZIP_DEFLATED) as z:
     for name in files:
         z.write(name,'OpenRig-Dashboard/'+name)
