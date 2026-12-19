@@ -93,3 +93,13 @@ class Progress(unittest.TestCase):
         for i in range(1,103):
             self.tick(1000+i*300)
         self.assertEqual(other.db.execute('SELECT count(*) FROM progress_reports').fetchone()[0],100)
+
+    def test_completed_work_and_duplicate_are_not_running_builds(self):
+        self.tick(1000)
+        self.tasks[0].update(state='closing',error='세션 변경')
+        self.assertIn('승인·정리 대기',self.tick(1001))
+        self.assertIn('개발 승인 완료 · 팀 정리 보류',progress.report(self.store,['/demo/app-factory'],tm.LABEL))
+        self.tasks[0].update(state='duplicate',error='')
+        self.assertIn('중복 요청 정리',self.tick(1002))
+        self.assertIsNone(self.tick(1400))
+        self.assertEqual(progress.report(self.store,['/demo/app-factory'],tm.LABEL),'진행 중인 작업 없음')

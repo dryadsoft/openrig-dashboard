@@ -9,7 +9,7 @@ import team_panel
 
 INTERVAL = 300
 STALLED = 600
-FINISHED = {'archived','cancelled'}
+FINISHED = {'archived','cancelled','duplicate'}
 PHASE = dict(job='팀 계획',build='구현',checks='리뷰·QA',summary='결과 취합',verdict='최종 판정')
 
 
@@ -32,7 +32,9 @@ def snapshot(task, previous, now, labels):
         label = f'{attempt}차 '+label
     error = task.get('error') or ''
     if state in FINISHED:
-        label = '완료' if state=='archived' else '취소'
+        label = {'archived':'완료','cancelled':'취소','duplicate':'중복 요청 정리'}[state]
+    elif state=='closing':
+        label = ('문서' if task.get('route')=='contract' else '개발')+' 승인 완료 · 팀 정리 '+('보류' if error else '중')
     elif state=='interrupted' and task.get('qa_hold') and not task.get('qa_resume'):
         label = 'QA 재검증 보류'
     elif task.get('qa_resume') and not error:
@@ -97,7 +99,9 @@ def notify(store, seat, labels):
     for key in ordered[:2]:
         item = items[key]
         short = item['label'].split(' · ')[0]
-        if '보류' in short:
+        if item['key'][0]=='closing':
+            short = '승인·정리 대기' if item['error'] else '승인·정리 중'
+        elif '보류' in short:
             short = '오류' if item['error'] else '보류'
         elif '정체' in short:
             short = '정체 의심'

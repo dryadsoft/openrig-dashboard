@@ -145,7 +145,7 @@ def related_build(store,rows,current,token,event,text,match):
         return '별도 개발 프로젝트를 특정할 수 없습니다. $pj에서 등록 이름을 확인하세요.'
     target, = targets
     projects.check_folder(target)
-    history = [t for t in store.rows() if t['event'].startswith('pj-'+token+'-')]
+    history = [t for t in store.rows() if t['event'].startswith('pj-'+token+'-') and t['state']!='duplicate']
     source = next((t for t in reversed(history) if t['project']==current),None)
     if not source or source.get('route')!='team' or source['state'] not in (
             'waiting','preparing','launching','dispatch','running','evaluation','approved',
@@ -161,7 +161,7 @@ def related_build(store,rows,current,token,event,text,match):
 
 
 def chat_command(text):
-    if RELATED_BUILD.fullmatch(text):
+    if tm.PAIR_REQUEST.fullmatch(text) or RELATED_BUILD.fullmatch(text):
         return 'request '+text
     if PLAN_FOLLOWUP.fullmatch(text):
         return 'request '+text
@@ -311,12 +311,18 @@ def handle(store, session, turn, prompt, *, client='codex', verified=False):
         event = 'pj-'+token+'-'+turn
         if client=='claude':
             event += '-'+hashlib.sha256(current.encode()).hexdigest()
+        if verified and not parent and tm.PAIR_REQUEST.fullmatch(body):
+            pair = tm.existing_pair(store,current,event,body)
+            if pair:
+                return '기존 두 작업 유지 · '+' / '.join(pair)+'\n전체 진행 상황 · $pj progress'
+            if implicit and natural(text,client) is None:
+                return '연결된 두 작업을 확인할 수 없습니다. $pj progress로 확인하세요.'
         related = RELATED_BUILD.fullmatch(text) if verified else None
         if related:
             return related_build(store,rows,current,token,event,text,related)
         implementation = bool(verified and implicit and PLAN_FOLLOWUP.fullmatch(text))
         if implementation:
-            history = [row for row in store.rows() if row['event'].startswith('pj-'+token+'-')]
+            history = [row for row in store.rows() if row['event'].startswith('pj-'+token+'-') and row['state']!='duplicate']
             replay = next((row for row in history if row['event']==event),None)
             if replay:
                 parent = replay['parent']
@@ -329,7 +335,7 @@ def handle(store, session, turn, prompt, *, client='codex', verified=False):
         elif implicit and body.startswith(('이어서 ','이전 작업에 이어 ')):
             # Never borrow another project's or another conversation's context.
             previous = [row for row in store.rows() if row['project']==current
-                        and row['event'].startswith('pj-'+token+'-') and row['state']!='cancelled']
+                        and row['event'].startswith('pj-'+token+'-') and row['state'] not in ('cancelled','duplicate')]
             replay = next((row for row in previous if row['event']==event),None)
             if replay:
                 parent = replay['parent']

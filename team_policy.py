@@ -182,6 +182,13 @@ def plan_body(task):
                         checks=['test'],resources=[]),project=task['project'])
 
 
+class BlockedResponse(ValueError):
+    """Blocked result from a verified, closed queue item."""
+    def __init__(self,reason):
+        self.reason = reason
+        super().__init__('무인 작업 보류 · '+reason[:200])
+
+
 def response(row, key, seat, body, *, allow_blocked=False):
     if (row.get('qitemId') != key or row.get('sourceSession')!='dashboard@external'
             or row.get('destinationSession')!=seat or TAG not in (row.get('tags') or [])
@@ -200,7 +207,7 @@ def response(row, key, seat, body, *, allow_blocked=False):
     if allow_blocked and isinstance(result,dict) and 'blocked' in result:
         return {'escalate':True}
     if isinstance(result,dict) and isinstance(result.get('blocked'),str):
-        raise ValueError('무인 작업 보류 · '+result['blocked'][:200])
+        raise BlockedResponse(result['blocked'])
     if not isinstance(result,dict) or not result or 'blocked' in result:
         raise ValueError('무인 작업 보류 · '+str(result)[:160])
     return result

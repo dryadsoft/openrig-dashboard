@@ -360,6 +360,7 @@ class Chat(unittest.TestCase):
             self.assertEqual(original['state'],'running')
             prompt = 'Analytics 서버와 관리자 개발도 같이 진행해'
             self.assertIn(source,self.say(prompt))
+            self.assertIn('기존 두 작업 유지',self.say('둘 다 개발 진행해'))
             self.assertIn('이미 연결',self.say(prompt))
             self.assertIn('이미 연결',self.say('Analytics 서버 및 관리자 화면 개발도 함께 진행해줘'))
             self.assertEqual(len(self.store.rows()),2)
@@ -398,3 +399,42 @@ class Chat(unittest.TestCase):
         self.assertIsNone(self.say(prompt+'?'))
         self.assertIsNone(self.say('너가 직접 위내용으로 진행해'))
         self.assertEqual(len(self.store.rows()),1)
+
+    def test_linked_pair_repeat_and_legacy_duplicate(self):
+        server = self.root/'app-analytics-server'
+        server.mkdir()
+        pj.catalog_rows.return_value.append(dict(label=server.name,path=str(server)))
+        with patch('team_manager.projects.load',return_value=(None,[str(self.project),str(server)])):
+            self.say('공지 구현해줘')
+            first = self.store.save(self.store.rows()[0],'fixture',state='running',route='team',criteria='api')
+            self.say('Analytics 서버와 관리자 개발도 같이 진행해')
+            second = self.store.save(self.store.rows()[-1],'fixture',state='closing',route='team',criteria='api')
+            pair = [first['id'],second['id']]
+            for text in ('둘다 개발진행해','두 프로젝트 모두 진행해'):
+                answer = self.say(text)
+                for key in pair:
+                    self.assertIn(key,answer)
+            self.assertEqual(len(self.store.rows()),2)
+            event = first['event'].rsplit('-',1)[0]+'-old'
+            task = self.store.request(str(self.project),event,'둘다 개발진행해',from_prompt=True)
+            self.manager.advance(task)
+            task = self.store.get(task['id'])
+            key = tm.queue_id(task,'plan')
+            row = self.jobs[key]
+            row.update(qitemId=key,tags=[tm.team_policy.TAG],state='done',closureReason='no-follow-on',
+                       closingTransition=dict(actorSession=tm.MASTER_SEAT),resolution=json.dumps(dict(blocked='중복 '+pair[0])))
+            with self.assertRaises(tm.team_policy.BlockedResponse):
+                self.manager.advance(task)
+            row.update(resolution=json.dumps(dict(blocked='기존 작업과 중복 '+' '.join(pair))))
+            row['sourceSession']='unknown'
+            with self.assertRaisesRegex(ValueError,'불일치'):
+                self.manager.advance(task)
+            row['sourceSession']='dashboard@external'
+            self.manager.advance(task)
+            self.assertEqual(self.store.get(task['id'])['duplicate_of'],pair)
+            self.assertNotIn(task['id'],self.say('$pj progress'))
+            self.assertIn('이미 연결',self.say('Analytics 서버와 관리자 개발도 같이 진행해'))
+            self.assertIsNone(tm.existing_pair(self.store,str(self.project),event,'둘다 개발진행해. 추가 기능 구현해'))
+            self.assertIsNone(tm.existing_pair(self.store,str(self.project),'pj-'+'0'*64+'-1','둘다 진행해'))
+            self.assertEqual(self.store.get(pair[0]),first)
+            self.assertEqual(self.store.get(pair[1]),second)

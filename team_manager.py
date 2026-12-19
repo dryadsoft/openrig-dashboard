@@ -34,7 +34,7 @@ ACTIVE = {'contract_publish','expanding','doc_review','preparing', 'launching', 
 LABEL = dict(tool_review='추가 작업 승인',intake='외부 접수 확인',contract_hold='문서 확인 필요',contract_publish='완료 문서 반영',git_proposed='Git 범위 확인',git_review='Git 승인 대기',git_running='Git 실행 확인',git_check='Git 결과 확인',
              doc_review='문서 검증',expanding='팀 승격',recommendation='추천 승인 대기', inbox='접수', planning='계획', waiting='자원 대기', preparing='팀 준비',
              launching='기동 확인', dispatch='인계', running='수행', evaluation='평가 대기',
-             approved='보고 대기', reporting='보고 중', closing='종료 확인', archived='보관',
+             approved='보고 대기', reporting='보고 중', closing='승인 완료 · 팀 정리', archived='보관',duplicate='중복 요청',
              cancel_requested='취소 대기', cancelled='취소됨', interrupted='복구 필요')
 TOOL = 'python3 ' + shlex.quote(str(Path(__file__).resolve()))
 MASTER_RULES = f"""You are the sole Master Lead. Speak Korean. The local task CLI is {TOOL}
@@ -102,6 +102,45 @@ def receipt(queue_id):
 def queue_id(task, kind):
     extra = team_policy.retry_suffix(task,kind)
     return 'qitem-%s-%s%s-%s' % (task['id'], task['attempt'], extra, kind)
+
+
+PAIR_REQUEST = re.compile(
+    r'(?:둘\s*다|두\s*프로젝트\s*모두)\s*(?:개발\s*)?진행해(?:\s*줘요?|\s*주세요)?[.!]?')
+
+
+def existing_pair(store,project,event,request,*,blocked=None):
+    """Match only a scope-free continuation of two explicitly linked teams in one chat."""
+    session = re.match(r'^pj-[0-9a-f]{64}-',event)
+    if not session or not PAIR_REQUEST.fullmatch(request.strip()):
+        return None
+    history = []
+    for task in store.rows():
+        if task['event']==event:
+            break
+        if (task.get('chat_origin') and task['event'].startswith(session.group())
+                and task['state']!='duplicate'):
+            history.append(task)
+    if len(history)<2:
+        return None
+    source,linked = history[-2:]
+    if (linked.get('linked_task')!=source['id'] or source['project']==linked['project']
+            or project not in (source['project'],linked['project'])):
+        return None
+    allowed = {'waiting','preparing','launching','dispatch','running','evaluation','approved','reporting','closing','archived'}
+    if blocked is not None:
+        if '중복' not in blocked or set(re.findall(r'[0-9a-f]{16}',blocked))!={source['id'],linked['id']}:
+            return None
+    elif all(t['state']=='archived' for t in (source,linked)):
+        return None
+    registered = projects.load()[1]
+    for task in (source,linked):
+        if task['project'] not in registered:
+            return None
+        if task is linked and task['state'] in ('inbox','planning') and not task.get('error'):
+            continue
+        if task['state'] not in allowed or task.get('route')!='team':
+            return None
+    return [source['id'],linked['id']]
 
 
 class Ledger:
@@ -488,7 +527,16 @@ class Manager:
         if state=='planning' and unattended:
             key=queue_id(t,'plan')
             row=receipt(key)
-            result=team_policy.response(row,key,MASTER_SEAT,team_policy.plan_body(t))
+            try:
+                result=team_policy.response(row,key,MASTER_SEAT,team_policy.plan_body(t))
+            except team_policy.BlockedResponse as exc:
+                if not t.get('chat_origin') or t.get('parent') or t.get('linked_task'):
+                    raise
+                pair = existing_pair(s,t['project'],t['event'],t['request'],blocked=exc.reason)
+                if not pair:
+                    raise
+                return s.save(t,'duplicate',state='duplicate',duplicate_of=pair,
+                              report='기존 작업에 연결 · '+' / '.join(pair))
             if result:
                 team_profiles.measure(s.home,t,'plan','master',row,result)
                 master_note = team_lessons.proposal('plan',result)
