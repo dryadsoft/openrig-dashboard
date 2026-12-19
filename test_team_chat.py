@@ -1,5 +1,6 @@
 import json
 import os
+from pathlib import Path
 import subprocess
 import unittest
 from unittest.mock import patch, Mock
@@ -254,7 +255,9 @@ class Chat(unittest.TestCase):
     def test_plan_followup_from_analysis_to_team(self):
         parent = self.completed_analysis()
         prompt = '좋아. 상세계획세워서 진행해'
-        self.assertIn(parent,self.say(prompt,turn='follow'))
+        notice = self.say(prompt,turn='follow')
+        self.assertIn(parent,notice)
+        self.assertIn('개발팀 자동 배정',notice)
         self.say(prompt,turn='follow')
         self.assertEqual(len(self.store.rows()),2)
         self.key = self.store.rows()[-1]['id']
@@ -263,17 +266,62 @@ class Chat(unittest.TestCase):
         msg = json.loads(self.jobs[tm.queue_id(self.current(),'plan')]['body'])
         self.assertEqual(msg['prior_request']['analysis'],'기존 공통 모달 재사용')
         self.assertNotIn('git_consent',self.current())
+        self.assertIn('automatically',msg['instruction'])
+        self.rig.start_member = Mock()
+        self.answer('plan',route='team',category='ui',risk='normal',recommend='UI team',
+                    criteria='앱별 공지와 스토어 이동 버튼 구현',checks=['offline'],resources=[])
+        self.assertEqual(self.current()['state'],'waiting')
+        self.assertEqual(self.current()['route'],'team')
+        self.manager.tick()
+        self.answer('job',instructions='앱별 모달 구현')
+        self.manager.tick()
+        build = json.loads(self.jobs[tm.queue_id(self.current(),'build')]['body'])
+        self.assertIn('스토어 이동 버튼',build['criteria'])
+        self.assertEqual(build['prior_request']['id'],parent)
+        self.assertEqual(set(build['checks']),{'offline','review','qa'})
+        work = Path(self.current()['cwd'])/'item'
+        original = (self.project/'item').read_bytes()
+        work.write_text('implementation')
+        self.answer('build',summary='모달 구현')
+        self.manager.tick()
+        for role in ('review','qa'):
+            self.assertIn(tm.queue_id(self.current(),role),self.jobs)
+        self.assertEqual((self.project/'item').read_bytes(),original)
+        self.assertFalse(self.current().get('git_consent'))
+
+    def test_legacy_followup_keeps_original_approval(self):
+        self.completed_analysis()
+        self.say('계획대로 진행해')
+        task = self.store.rows()[-1]
+        self.key = task['id']
+        task.pop('auto_assign')
+        with self.store.db:
+            self.store.db.execute('UPDATE tasks SET data=? WHERE id=?',(tm.encode(task),self.key))
+        self.manager.tick()
+        msg = json.loads(self.jobs[tm.queue_id(task,'plan')]['body'])
+        self.assertIn('user reviews criteria',msg['instruction'])
         self.answer('plan',route='team',category='ui',risk='normal',
                     criteria='앱별 공지와 스토어 이동 버튼 구현',checks=['offline'],resources=[])
         self.assertEqual(self.current()['state'],'recommendation')
-        preview = self.say('승인 대기 보여줘')
-        self.assertIn('스토어 이동 버튼',preview)
-        self.assertIn('offline',preview)
+        self.assertIn('스토어 이동 버튼',self.say('승인 대기 보여줘'))
         self.say('승인')
         self.manager.tick()
         self.assertEqual(self.current()['state'],'waiting')
-        self.assertEqual(self.current()['route'],'team')
-        self.assertIn('스토어 이동 버튼',tm.team_policy.work(self.current(),'job')['criteria'])
+
+    def test_followup_must_validate_checks_before_assignment(self):
+        self.completed_analysis()
+        self.say('좋아요. 상세 계획 수립 후 개발까지 진행해 주세요.')
+        self.key = self.store.rows()[-1]['id']
+        self.manager.tick()
+        with self.assertRaisesRegex(AssertionError,'필수 검사 누락'):
+            self.answer('plan',route='team',category='ui',risk='normal',
+                        criteria='앱별 공지 구현',checks=[],resources=[])
+        self.assertEqual(self.current()['state'],'planning')
+        self.assertNotIn(tm.queue_id(self.current(),'job'),self.jobs)
+
+    def test_explicit_development_variants_keep_parent(self):
+        for text in ('상세 계획 세워서 개발해줘','계획대로 구현해 주세요','좋아, 계획 세우고 작업 진행해'):
+            self.assertTrue(pj.PLAN_FOLLOWUP.fullmatch(text),text)
 
     def test_plan_followup_does_not_borrow_context(self):
         self.completed_analysis()
@@ -293,3 +341,61 @@ class Chat(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError,'독립 팀'):
             self.answer('plan',route='answer',answer='계획만 완료',proof='nothing built')
         self.assertEqual(self.current()['state'],'planning')
+
+    def test_related_server_runs_in_parallel_without_switching(self):
+        server = self.root/'app-analytics-server'
+        self.git('clone',str(self.project),str(server))
+        pj.catalog_rows.return_value.append(dict(label=server.name,path=str(server)))
+        self.manager.seats = 9
+        self.rig.start_member = Mock()
+        with patch('team_manager.projects.load',return_value=(None,[str(self.project),str(server)])):
+            self.say('앱 공지 모달 구현해줘')
+            self.key = source = self.store.rows()[0]['id']
+            self.manager.tick()
+            self.answer('plan',route='team',category='ui',risk='normal',
+                        criteria='공지 조회 API와 스토어 이동 버튼',checks=['offline'],resources=[])
+            self.manager.tick()
+            original = self.current()
+            qid = tm.queue_id(original,'job')
+            self.jobs[qid].update(qitemId=qid,tags=[tm.team_policy.TAG],state='in-progress')
+            self.assertEqual(original['state'],'running')
+            prompt = 'Analytics 서버와 관리자 개발도 같이 진행해'
+            self.assertIn(source,self.say(prompt))
+            self.assertIn('이미 연결',self.say(prompt))
+            self.assertIn('이미 연결',self.say('Analytics 서버 및 관리자 화면 개발도 함께 진행해줘'))
+            self.assertEqual(len(self.store.rows()),2)
+            self.assertIn(str(self.project),self.say('$pj current'))
+            self.assertIn(server.name,self.say('$pj status'))
+            self.key = self.store.rows()[-1]['id']
+            self.assertEqual(self.current()['project'],str(server))
+            self.assertIsNone(self.current()['parent'])
+            self.assertNotIn('git_consent',self.current())
+            self.manager.tick()
+            msg = json.loads(self.jobs[tm.queue_id(self.current(),'plan')]['body'])
+            self.assertEqual(msg['related_project']['criteria'],original['criteria'])
+            self.assertNotIn('cwd',msg['related_project'])
+            self.answer('plan',route='team',category='logic',risk='normal',
+                        criteria='공지 API와 관리자 구현',checks=['integration'],resources=[])
+            self.manager.tick()
+            self.answer('job',instructions='독립된 서버 구현')
+            self.manager.tick()
+            job = self.jobs[tm.queue_id(self.current(),'build')]
+            self.assertEqual(job['destinationSession'],self.current()['members']['build'])
+            self.assertNotEqual(self.current()['cwd'],original['cwd'])
+            self.assertEqual(self.store.get(source),original)
+
+    def test_related_project_must_be_unique_and_same_session(self):
+        prompt = 'Analytics 서버와 관리자 개발도 같이 진행해'
+        self.assertIn('특정할 수 없습니다',self.say(prompt))
+        server = self.root/'app-analytics-server'
+        server.mkdir()
+        pj.catalog_rows.return_value.append(dict(label=server.name,path=str(server)))
+        self.say('앱 공지 모달 구현해줘')
+        self.store.save(self.store.rows()[0],'fixture',state='running',route='team',criteria='공지 API')
+        self.say('$pj demo',session='other')
+        self.assertIn('찾지 못했습니다',self.say(prompt,session='other'))
+        pj.catalog_rows.return_value.append(dict(label='analytics-server',path=str(self.root/'other')))
+        self.assertIn('특정할 수 없습니다',self.say(prompt))
+        self.assertIsNone(self.say(prompt+'?'))
+        self.assertIsNone(self.say('너가 직접 위내용으로 진행해'))
+        self.assertEqual(len(self.store.rows()),1)

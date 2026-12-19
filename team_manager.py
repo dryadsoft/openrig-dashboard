@@ -166,7 +166,7 @@ class Ledger:
                 team_lessons.used(self.db,new['lesson_context'].get(role,[]))
         return new
 
-    def request(self, project, event, text, parent=None, *, approved=None, from_prompt=False, client='codex', implementation=False):
+    def request(self, project, event, text, parent=None, *, approved=None, from_prompt=False, client='codex', implementation=False, linked=None):
         require(event.strip() and text.strip(), '요청 ID와 내용이 필요합니다')
         project = projects.resolve(project)
         require(project in projects.load()[1], 'P 메뉴에서 프로젝트를 먼저 등록하세요')
@@ -174,6 +174,15 @@ class Ledger:
         if parent:
             require(self.get(parent)['project'] == project, '후속 작업 프로젝트 불일치')
         fields = dict(event=event, request=text, project=project, parent=parent)
+        if linked:
+            source = self.get(linked)
+            session = re.match(r'^pj-[0-9a-f]{64}-',event)
+            require(session and source['event'].startswith(session.group()) and from_prompt
+                    and client=='codex' and not parent and not implementation and source['project']!=project
+                    and source['project'] in projects.load()[1] and source.get('route')=='team'
+                    and team_routes.text(source.get('criteria')) and not team_delivery.intent(text)
+                    and not team_tools.PREFIX.match(text),'연결할 프로젝트와 개발 범위 확인 필요')
+            fields.update(linked_task=linked,auto_assign=True)
         if implementation:
             require(parent and from_prompt and client=='codex','분석 후속 요청 확인 필요')
             fields['implementation_followup'] = True
@@ -181,6 +190,9 @@ class Ledger:
             prior = self.get(key)
             require(all(prior[k] == v for k,v in fields.items()), '요청 ID 충돌')
             return prior
+        if linked:
+            fields['linked_context'] = dict(id=linked,project=Path(source['project']).name,
+                                            criteria=source['criteria'])
         if parent and from_prompt:
             # Keep the originating request as context, never inherit its approvals.
             previous = self.get(parent)
@@ -192,6 +204,8 @@ class Ledger:
                         and team_routes.text(previous.get('report')),
                         '같은 대화에서 완료한 분석이 필요합니다')
                 fields['parent_context']['analysis'] = previous['report']
+                # Only new explicit implementation requests authorize automatic local assignment.
+                fields['auto_assign'] = True
         if client!='codex':
             require(client in ('agy','claude','dashboard') and from_prompt and approved is None,'입력 경로 확인 필요')
             fields.update(client=client)
@@ -481,9 +495,10 @@ class Manager:
                             and team_routes.text(result['proof']),'Git 검토 근거 확인 필요')
                     return team_delivery.reviewed(s,t,subject=subject,reason=result['proof'],
                                                   proposals=master_note,git_checks=checks)
-                if t.get('implementation_followup'):
+                if t.get('implementation_followup') or t.get('linked_task'):
                     require(result.get('route','team')=='team','분석 후속 구현에는 독립 팀 계획이 필요합니다')
-                    result['recommend'] = result.get('recommend') or '구현 범위와 필수 검사를 확인하세요.'
+                    if not t.get('auto_assign'):
+                        result['recommend'] = result.get('recommend') or '구현 범위와 필수 검사를 확인하세요.'
                 if t.get('operations'):
                     require(result.get('route','team') not in ('git','answer'),'추가 작업은 독립 팀에서 검증해야 합니다')
                 if t.get('git_classifier') and result.get('route')=='git':
@@ -503,6 +518,8 @@ class Manager:
                                   proposals=master_note)
                 scope,reason = team_routes.scope(result,t['request']) if t.get('routing')==1 else ({},'')
                 team_policy.validate_plan(result)
+                if t.get('auto_assign'):
+                    result.pop('recommend',None)
                 return s.plan(t['id'],master_note=master_note,scope=scope,escalation=reason,**result)
             return
         if state=='inbox':

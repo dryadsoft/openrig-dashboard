@@ -122,11 +122,47 @@ def user_event(event):
 
 PLAN_FOLLOWUP = re.compile(
     r'(?:(?:좋아(?:요)?|그래|네|응|알겠어)[.,!]?\s*)?(?:그럼\s*)?'
-    r'(?:상세\s*)?계획(?:을)?\s*(?:세워서|세우고|수립해서|수립하고|대로)\s*'
-    r'(?:(?:구현|개발|작업)\s*)?진행\s*해(?:\s*줘요?|\s*주세요)?[.!]?')
+    r'(?:상세\s*)?계획(?:을)?\s*(?:세워서|세우고|수립해서|수립하고|수립\s*후|대로)\s*'
+    r'(?:(?:구현|개발|작업)(?:(?:까지|을)?\s*진행)?|진행)\s*해(?:\s*줘요?|\s*주세요)?[.!]?')
+
+
+RELATED_BUILD = re.compile(
+    r'(?P<name>[A-Za-z0-9][A-Za-z0-9_.-]{0,79})\s*(?P<server>서버)?\s*'
+    r'(?:(?:와|과|랑|및)\s*관리자(?:\s*화면)?)?\s*(?:도\s*)?'
+    r'(?:(?:개발|구현|작업)\s*(?:도|까지)?\s*(?:같이|함께|병렬로)\s*진행|'
+    r'(?:같이|함께|병렬로)\s*(?:개발|구현)(?:\s*진행)?)\s*해(?:\s*줘요?|\s*주세요)?[.!]?')
+
+
+def related_build(store,rows,current,token,event,text,match):
+    name = match['name'].casefold()
+    aliases = {name}
+    if match['server']:
+        base = name.removesuffix('-server')
+        aliases = {base+'-server','app-'+base+'-server'}
+    targets = {r['path'] for r in rows if aliases.intersection(
+        (r['label'].casefold(),Path(r['path']).name.casefold()))}
+    if len(targets)!=1 or current in targets:
+        return '별도 개발 프로젝트를 특정할 수 없습니다. $pj에서 등록 이름을 확인하세요.'
+    target, = targets
+    projects.check_folder(target)
+    history = [t for t in store.rows() if t['event'].startswith('pj-'+token+'-')]
+    source = next((t for t in reversed(history) if t['project']==current),None)
+    if not source or source.get('route')!='team' or source['state'] not in (
+            'waiting','preparing','launching','dispatch','running','evaluation','approved',
+            'reporting','closing','archived') or not source.get('criteria'):
+        return '이 대화의 선택 프로젝트에서 연결할 개발 계획을 찾지 못했습니다. $pj status로 확인하세요.'
+    previous = next((t for t in history if t.get('linked_task')==source['id']
+                     and t['project']==target and t['state']!='cancelled'),None)
+    if previous:
+        return '이미 연결된 작업 · '+previous['id']+' · '+tm.LABEL.get(previous['state'],previous['state'])+'\n'+target
+    task = store.request(target,event,text,from_prompt=True,linked=source['id'])
+    return ('접수 · '+task['id']+' · 별도 개발팀 · 연결 작업 '+source['id']+
+            '\n'+target+'\n현재 선택 유지 · '+current)
 
 
 def chat_command(text):
+    if RELATED_BUILD.fullmatch(text):
+        return 'request '+text
     if PLAN_FOLLOWUP.fullmatch(text):
         return 'request '+text
     if text in team_chat.PENDING:
@@ -233,7 +269,12 @@ def handle(store, session, turn, prompt, *, client='codex', verified=False):
         if arg=='skills':
             return skill_list(current,client)
         if arg=='status':
-            tasks = [t for t in store.rows() if t['project']==current]
+            all_tasks = store.rows()
+            tasks = [t for t in all_tasks if t['project']==current]
+            if verified:
+                sources = {t['id'] for t in tasks if t['event'].startswith('pj-'+token+'-')}
+                tasks = [t for t in all_tasks if t['project']==current or
+                         (t.get('linked_task') in sources and t['project'] in paths)]
             if verified and text in ('결과 알려줘','작업 결과 알려줘') and tasks:
                 latest = max(tasks,key=lambda t:t['updated'])
                 if latest.get('route')=='git' and latest['state']=='archived' and latest.get('delivery'):
@@ -241,7 +282,8 @@ def handle(store, session, turn, prompt, *, client='codex', verified=False):
             if client in ('agy','claude'):
                 return '\n'.join(t['id']+' · '+tm.LABEL.get(t['state'],t['state'])
                                  for t in tasks[-10:]) or '등록된 작업 없음'
-            return '\n'.join(t['id']+' · '+tm.LABEL.get(t['state'],t['state'])+' · '+
+            return '\n'.join(('↳ '+Path(t['project']).name+' · ' if t['project']!=current else '')+
+                             t['id']+' · '+tm.LABEL.get(t['state'],t['state'])+' · '+
                              (team_chat.status(t) if verified else '')+
                              (t.get('error') or t.get('report') or t['request'])[:140]
                              for t in tasks[-10:]) or '등록된 작업 없음'
@@ -254,6 +296,9 @@ def handle(store, session, turn, prompt, *, client='codex', verified=False):
         event = 'pj-'+token+'-'+turn
         if client=='claude':
             event += '-'+hashlib.sha256(current.encode()).hexdigest()
+        related = RELATED_BUILD.fullmatch(text) if verified else None
+        if related:
+            return related_build(store,rows,current,token,event,text,related)
         implementation = bool(verified and implicit and PLAN_FOLLOWUP.fullmatch(text))
         if implementation:
             history = [row for row in store.rows() if row['event'].startswith('pj-'+token+'-')]
@@ -285,8 +330,8 @@ def handle(store, session, turn, prompt, *, client='codex', verified=False):
         notice = ' · Dashboard에서 실행 범위 승인 필요' if task['state']=='git_proposed' else ''
         if task['state']=='intake':
             notice=' · Dashboard에서 요청 승인 필요'
-        if implementation and task['state'] in ('inbox','planning'):
-            notice = ' · 구현 계획 준비 중 · “승인 대기 보여줘”로 확인'
+        if implementation and task.get('auto_assign') and task['state'] in ('inbox','planning'):
+            notice = ' · 계획 검증 후 개발팀 자동 배정 · 진행 확인은 $pj status'
         if parent:
             notice += ' · 후속 대상 '+parent
         return '접수 · '+task['id']+notice+'\n'+current
