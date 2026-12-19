@@ -188,30 +188,44 @@ def register(ui,win,ledger,project,body,waiting=''):
 
 def ask_scope(ui,win,project,body,action,waiting=''):
     scope = team_delivery.inspect_scope(project,action)
+    question,summary = describe_scope(project,body,action,scope,waiting)
+    answer = ui.ask(win,question,summary,mode='conversation')
+    return scope if answer is True else (False if answer is False else None)
+
+
+def describe_scope(project,body,action,scope,waiting=''):
     spec = scope['delivery']
     labels = {'commit':'스테이징 파일 커밋','commit-push':'스테이징 파일 커밋·푸시',
               'push':'기존 커밋 푸시','all-commit':'전체 커밋','all-commit-push':'전체 커밋·푸시'}
     lines = [project+waiting,'요청  '+body,labels[action]]
     if 'repos' in spec:
-        lines.append('하위 저장소와 미추적 파일 포함')
+        lines.append('파일 '+str(sum(len(r['files']) for r in spec['repos']))+'개 · 하위 저장소 '+
+                     str(len(spec['repos'])-1)+'개 · 미추적 파일 포함')
     for repo in spec.get('repos',[spec]):
         path = repo.get('path','.')
         lines.append(path+' · '+repo['branch']+' · '+repo['head'][:12])
         if 'remote' in repo:
             url = team_delivery.git(Path(project)/path,'remote','get-url','--push','origin')
+            import hashlib
+            if hashlib.sha256(url.encode()).hexdigest()!=repo['remote']:
+                raise ValueError('원격 주소 변경 · 다시 확인하세요')
             lines.append('origin → '+re.sub(r'://[^/]*@','://',url).split('?')[0])
-        lines.extend('  '+name for name in [*repo.get('files',[]),*repo.get('links',[]),*repo.get('commits',[])])
+        files = repo.get('files',[])
+        for name in files:
+            lines.append(('  삭제 · ' if isinstance(files,dict) and files[name] is None else '  ')+name)
+        lines.extend('  하위 커밋 · '+name for name in repo.get('links',[]))
+        lines.extend('  '+name for name in repo.get('commits',[]))
     if scope['contract']:
         lines.append('검토 후 추가할 문서  '+scope['contract']['file'])
         if scope['contract']['history']:
             lines.append('docs/history.md 링크 한 줄 추가')
     lines.append('필수 검사  '+', '.join(scope['required']))
-    answer = ui.ask(win,'검증 통과 후 추가 확인 없이 '+labels[action]+' 작업을 진행할까요?',
-                    '\n'.join(lines),mode='conversation')
-    return scope if answer is True else (False if answer is False else None)
+    return '검증 통과 후 추가 확인 없이 '+labels[action]+' 작업을 진행할까요?', '\n'.join(lines)
 
 
 def needs_reply(task):
+    if task.get("chat_decision"):
+        return False
     return (task['state'] in ('tool_review','intake','git_proposed','git_review','recommendation')
             or team_delivery.resumable(task) or bool(team_delivery.retry_action(task)))
 
@@ -281,7 +295,7 @@ def pending_dialog(ui,win,ledger=None):
         seen = win._master_questions = set()
     for task in ledger.rows():
         key = (task['id'],task.get('version'))
-        if key not in seen and not task.get('declined') and needs_reply(task):
+        if key not in seen and not task.get('chat_origin') and not task.get('declined') and needs_reply(task):
             seen.add(key)
             return respond(ui,win,ledger,task)
 

@@ -111,6 +111,7 @@ class Ledger:
         team_lessons.init(self.db)
         self.db.executescript("""
         CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, data TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS chat_replies(turn TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS history(seq INTEGER PRIMARY KEY, id TEXT, at REAL,
           action TEXT, data TEXT);
         CREATE INDEX IF NOT EXISTS task_history ON history(id,seq);
@@ -131,8 +132,13 @@ class Ledger:
     def save(self, t, action, **changes):
         version = t.get('version', 0)
         new = dict(t, error='', **{k:v for k,v in changes.items() if k != 'error'})
+        if action!='chat_approved':
+            new.pop('chat_decision',None)
         new.update(version=version+1, updated=time.time(), error=changes.get('error',''))
         with self.db:
+            if action in ('chat_approved','chat_rejected'):
+                result = self.db.execute('INSERT OR IGNORE INTO chat_replies VALUES (?)',(changes['chat_turn'],))
+                require(result.rowcount,'이미 처리한 응답입니다')
             if version:
                 result = self.db.execute('UPDATE tasks SET data=? WHERE id=? AND data=?',
                                          (encode(new), t['id'], encode(t)))
@@ -171,11 +177,17 @@ class Ledger:
             require(client in ('agy','claude','dashboard') and from_prompt and approved is None,'입력 경로 확인 필요')
             fields.update(client=client)
         if from_prompt:
+            if client=='codex':
+                fields['chat_origin'] = True
             require(approved is None,'Master 직접 요청은 Git 실행 승인을 포함하지 않습니다')
             action = team_delivery.intent(text)
             if action:
                 return self.save(dict(id=key,name='team-'+key,attempt=1,created=time.time(),**fields),
                                  'request',state='git_proposed',route='git',suggestion=action,unattended=True)
+            if client=='codex' and team_tools.PREFIX.match(text):
+                operations = team_tools.parse(project,text)
+                return self.save(dict(id=key,name='team-'+key,attempt=1,created=time.time(),**fields),
+                                 'request',state='tool_review',operations=operations,unattended=True)
         if client!='codex':
             return self.save(dict(id=key,name='team-'+key,attempt=1,created=time.time(),**fields),
                              'request',state='intake',unattended=True)
@@ -375,6 +387,10 @@ class Manager:
     def advance(self, t):
         s, name, state = self.store, t['name'], t['state']
         unattended = getattr(self.rig,'unattended',False)
+        if t.get('chat_decision'):
+            import team_chat
+            require(unattended and t['project'] in projects.load()[1],'등록 경로 또는 무인 서비스 확인 필요')
+            return team_chat.apply(s,t)
         if state in ('intake','tool_review'):
             return
         if state=='inbox' and not unattended:
@@ -763,11 +779,18 @@ class Manager:
                 if isinstance(exc,KeyError):
                     detail += ' '+str(exc)
                 current = self.store.get(t['id'])
-                if (current.get('git_consent') and current['state'] in ('planning','inbox')
+                if current.get('chat_decision') and current['version']==t['version']:
+                    self.store.save(current,'chat_hold',error=detail[:250])
+                elif (current.get('git_consent') and current['state'] in ('planning','inbox')
                         and current['attempt']==t['attempt'] and current['state']==t['state']):
                     self.store.save(current,'git_hold',state='git_check',git_consent=None,git_hold=True,error=detail[:250])
-                elif current['error']!=detail:
+                elif not current.get('chat_decision') and not t.get('chat_decision') and current['error']!=detail:
                     self.store.save(current,'wait',error=detail[:250])
+            if t.get('chat_origin') and isinstance(self.rig,Rig):
+                current = self.store.get(t['id'])
+                if current['state']!=t['state'] or current.get('error')!=t.get('error'):
+                    import team_chat
+                    team_chat.notify(current,MASTER_SEAT)
 
     def service(self, once=False):
         with (self.store.root/'manager.lock').open('a') as lock:

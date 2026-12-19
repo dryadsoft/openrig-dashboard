@@ -110,13 +110,24 @@ def retry_action(task):
         return task.get('suggestion')
     if (task['state']=='git_review' or (task['state'] in ('planning','inbox') and task.get('error'))
             or (task['state']=='git_check' and not task.get('progress') and (task.get('git_hold') or 'repos' in (task.get('delivery') or {})))):
-        return intent(task['request']) or task.get('confirmed_scope')
+        return confirmed_action(task)
+
+
+def confirmed_action(task):
+    action = intent(task['request'])
+    if action=='commit-push' and task.get('confirmed_scope')=='all-commit-push' and task.get('chat_expanded'):
+        return 'all-commit-push'
+    return action or task.get('confirmed_scope')
 
 
 def inspect_scope(project, action):
+    require(not os.getenv('OPENRIG_SESSION_NAME'),'로컬 Dashboard 전용입니다')
+    return read_scope(project,action)
+
+
+def read_scope(project,action):
     import team_batch
     import team_contract
-    require(not os.getenv('OPENRIG_SESSION_NAME'),'로컬 Dashboard 전용입니다')
     spec = snapshot(project,action)
     if 'repos' not in spec:
         # Check every outgoing change, including secrets deleted in a later commit.
@@ -160,10 +171,14 @@ def reviewed(store,task,**fields):
     return store.save(task,'git_review',state='git_review',route='git',**fields)
 
 
-def retry(store,task,*,approved=None):
+def retry(store,task,*,approved=None,expand=False):
     localrig.local_only()
     action = retry_action(task)
     require(action and task.get('unattended',True) and not os.getenv('OPENRIG_SESSION_NAME'),'Dashboard Git 재검토 대상이 아닙니다')
+    if expand:
+        require(task['state']=='git_proposed' and action=='commit-push' and approved and
+                task.get('chat_decision',{}).get('yes'),'전체 범위 재승인 필요')
+        action = 'all-commit-push'
     scope = inspect_scope(task['project'],action)
     require(approved is None or approved==scope,'승인 후 대상 변경 · 다시 확인하세요')
     if task.get('contract_added'):
@@ -174,7 +189,7 @@ def retry(store,task,*,approved=None):
     grant = consent(task['project'],task['event'],task['request'],task['attempt']+1,scope) if approved else None
     require(not (contract and task.get('repair_started')),'완료 문서 재생성 차단 · 직접 확인 필요')
     return store.save(task,'git_retry',state='inbox',attempt=task['attempt']+1,route='git',
-                      contract=contract,confirmed_scope=action,routing=1,unattended=True,
+                      contract=contract,confirmed_scope=action,chat_expanded=bool(expand or task.get('chat_expanded')),routing=1,unattended=True,
                       delivery=scope['delivery'],required=scope['required'],git_consent=grant,
                       approved_after_repair=bool(task.get('contract_added')),git_hold=False,declined=False,
                       review=None,subject=None,reason=None)
@@ -185,11 +200,15 @@ def resumable(task):
 
 
 def preview(task):
+    require(not os.getenv('OPENRIG_SESSION_NAME'),'로컬 Dashboard에서만 승인 가능합니다')
+    return read_preview(task)
+
+
+def read_preview(task):
     spec = task['delivery']
     project = task['project']
-    require(not os.getenv('OPENRIG_SESSION_NAME'),'로컬 Dashboard에서만 승인 가능합니다')
     localrig.local_only()
-    require(project in projects.load()[1] and spec['action']==(intent(task['request']) or task.get('confirmed_scope')),
+    require(project in projects.load()[1] and spec['action']==confirmed_action(task),
             '등록 경로 또는 Git 요청 변경')
     if task.get('contract_added') and not resumable(task):
         import team_contract

@@ -10,6 +10,8 @@ import time
 import localrig
 import project_grid
 import projects
+import team_chat
+import team_panel
 import team_delivery
 import team_manager as tm
 import team_tools
@@ -118,16 +120,28 @@ def user_event(event):
             and not any(event.get(k) for k in ('sourceSession','source_session','qitemId','queue_id')))
 
 
+def chat_command(text):
+    if text in team_chat.PENDING:
+        return 'pending'
+    if text in ('결과 알려줘','작업 결과 알려줘'):
+        return 'status'
+    if text in team_chat.ANSWERS:
+        return 'decision'
+
+
 def candidate(text,client):
     return (text in GIT or re.fullmatch(r'\$pj(?:\s+.+)?|[0-9]{1,6}|cancel|prev|next',text,re.S)
-            or natural(text,client))
+            or (client=='codex' and chat_command(text)) or natural(text,client))
 
 
-def handle(store, session, turn, prompt, *, client='codex'):
+def handle(store, session, turn, prompt, *, client='codex', verified=False):
+    verified = verified and client=='codex'
     text = prompt.strip()
     command = re.fullmatch(r'\$pj(?:\s+(.+))?',text,re.S)
     reply = re.fullmatch(r'[0-9]{1,6}|cancel|prev|next',text)
     implicit = None if command or reply or text in GIT else natural(text,client)
+    if verified:
+        implicit = chat_command(text) or implicit
     if not (command or reply or text in GIT or implicit):
         return None
     tm.require(client in ('codex','agy','claude','dashboard'),'지원하지 않는 입력 경로')
@@ -149,7 +163,18 @@ def handle(store, session, turn, prompt, *, client='codex'):
     revision = hashlib.sha256(projects._encode(rows)).hexdigest()
 
     def save(**fields):
-        projects._write(state_file,projects._encode(fields),raw)
+        nonlocal raw
+        data = projects._encode(fields)
+        projects._write(state_file,data,raw)
+        raw = data
+
+    if verified and implicit=='decision':
+        if not state.get('proposal') or current not in paths or pending:
+            return '이 대화에 열린 승인 질문이 없습니다. “승인 대기 보여줘”를 입력하세요.'
+        projects.check_folder(current)
+        return team_chat.reply(store,state,turn,text,save,token)
+    if verified and state.get('proposal'):
+        save(path=current)
 
     def menu(choices, prefix='', page=0):
         if not choices:
@@ -179,6 +204,11 @@ def handle(store, session, turn, prompt, *, client='codex'):
     elif arg=='clear':
         save()
         return '이 대화의 프로젝트 선택을 해제했습니다'
+    elif verified and (arg=='pending' or arg.startswith('review ')):
+        if pending or current not in paths:
+            return menu(rows,'프로젝트를 먼저 선택하세요\n')
+        projects.check_folder(current)
+        return team_chat.pending(store,current,arg,turn,save)
     elif arg=='current' or arg=='skills' or arg=='status' or text in GIT or arg.startswith(('request ','followup ')):
         if not current or current not in paths:
             return menu(rows,'프로젝트를 먼저 선택한 후 요청을 다시 입력하세요\n')
@@ -200,6 +230,7 @@ def handle(store, session, turn, prompt, *, client='codex'):
                 return '\n'.join(t['id']+' · '+tm.LABEL.get(t['state'],t['state'])
                                  for t in tasks[-10:]) or '등록된 작업 없음'
             return '\n'.join(t['id']+' · '+tm.LABEL.get(t['state'],t['state'])+' · '+
+                             (team_chat.status(t) if verified else '')+
                              (t.get('error') or t.get('report') or t['request'])[:140]
                              for t in tasks[-10:]) or '등록된 작업 없음'
         parent = None
@@ -224,6 +255,8 @@ def handle(store, session, turn, prompt, *, client='codex'):
                 prefix = '$' if client=='codex' else '/'
                 return '후속 작업을 지정하세요 · '+prefix+'pj status → '+prefix+'pj followup <id> 작업 내용'
         task = store.request(current,event,body,parent,from_prompt=True,client=client)
+        if verified and team_panel.needs_reply(task):
+            return team_chat.present(store,task,turn,save)
         notice = ' · Dashboard에서 실행 범위 승인 필요' if task['state']=='git_proposed' else ''
         if task['state']=='intake':
             notice=' · Dashboard에서 요청 승인 필요'
@@ -257,6 +290,15 @@ def hook(event):
         return None
     text = event['prompt'].strip()
     if not candidate(text,'codex'):
+        # A later bare answer must not approve a question from before another conversation turn.
+        session = event.get('session_id')
+        if isinstance(session,str) and session:
+            token = hashlib.sha256(session.encode()).hexdigest()
+            path = tm.ROOT/'master'/('pj-'+token+'.json')
+            raw = projects._read(path)
+            state = projects._object(raw,{})
+            if state.pop('proposal',None):
+                projects._write(path,projects._encode(state),raw)
         return None
     tm.require(all(re.fullmatch('[a-zA-Z0-9_-]{1,128}',event.get(k) or '')
                    for k in ('session_id','turn_id')),'대화와 요청 ID 확인 필요')
@@ -264,7 +306,7 @@ def hook(event):
     tm.require((tm.ROOT/'enabled').is_file() and tm.Rig(tm.ROOT/'rigs').unattended,'무인 Master가 비활성 상태입니다')
     store = tm.Ledger(tm.ROOT)
     try:
-        answer = handle(store,event['session_id'],event['turn_id'],text)
+        answer = handle(store,event['session_id'],event['turn_id'],text,verified=True)
         if answer:
             import pj_link
             pj_link.mark_used(store.home)

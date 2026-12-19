@@ -1,0 +1,147 @@
+import os
+import unittest
+from unittest.mock import patch, Mock
+
+import localrig
+import team_chat
+import team_manager as tm
+import team_pj as pj
+import test_team_batch as fixture
+
+
+class Chat(unittest.TestCase):
+    restart = fixture.Batch.restart
+    git = fixture.Batch.git
+    child = fixture.Batch.child
+    proposal = fixture.Batch.proposal
+    current = fixture.Batch.current
+    answer = fixture.Batch.answer
+
+    def setUp(self):
+        fixture.Batch.setUp(self)
+        self.rig.unattended = True
+        self.rig.version = '1.0.0'
+        self.rig.address = lambda name,role: tm.MASTER_SEAT if role=='master' else role+'@'+name
+        self.manager.verify_role = Mock()
+        for mock in (patch('team_pj.projects.Catalog'),
+                     patch('team_pj.catalog_rows',return_value=[dict(path=str(self.project),label='demo')])):
+            mock.start()
+            self.addCleanup(mock.stop)
+        self.turn = 0
+        self.say('$pj demo')
+
+    def say(self,text,session='a',turn=None):
+        self.turn += 1
+        with patch.dict(os.environ,OPENRIG_SESSION_NAME=tm.MASTER_SEAT):
+            return pj.handle(self.store,session,turn or str(self.turn),text,verified=True)
+
+    def test_full_push(self):
+        self.child()
+        body = self.say('$commit-push')
+        self.assertIn('apps/child',body)
+        self.assertIn('unrelated',body)
+        self.key = self.store.rows()[0]['id']
+        self.assertIn('승인 접수',self.say('승인'))
+        self.assertEqual(self.git('rev-parse','HEAD'),self.git('rev-parse','@{u}'))
+        self.manager.tick()
+        self.assertEqual(self.current()['state'],'inbox',self.current()['error'])
+        self.manager.tick()
+        self.answer('plan',**self.proposal())
+        self.assertEqual(self.current()['state'],'archived')
+        self.assertEqual(self.git('rev-parse','HEAD:apps/child'),self.git('-C','apps/child','rev-parse','@{u}'))
+        self.assertEqual(self.git('rev-parse','@{u}'),self.current()['frozen'])
+        self.assertIn(self.key,self.say('결과 알려줘'))
+
+    def test_staged_only_and_reject(self):
+        self.git('add','item')
+        body = self.say('$commit-push')
+        self.assertIn('item',body)
+        self.assertNotIn('unrelated',body)
+        self.assertIn('거절 완료',self.say('거절'))
+        self.manager.tick()
+        self.assertEqual(self.store.rows()[0]['state'],'cancelled')
+        self.assertEqual(self.git('rev-parse','HEAD'),self.old)
+
+    def test_changed_scope(self):
+        self.say('$commit-push')
+        (self.project/'item').write_text('changed')
+        with self.assertRaisesRegex(localrig.Notice,'범위 변경'):
+            self.say('승인')
+        self.say('승인 대기 보여줘')
+        self.say('승인')
+        (self.project/'item').write_text('another')
+        self.manager.tick()
+        task = self.store.rows()[0]
+        self.assertIn('범위 변경',task['error'])
+        self.assertNotIn('chat_decision',task)
+        self.assertFalse(self.jobs)
+
+    def test_selection_and_replay(self):
+        self.say('$commit-push')
+        self.say('$commit-push')
+        first,second = self.store.rows()
+        self.assertIn(first['id'],self.say('승인 대기 보여줘'))
+        self.assertIn('없습니다',self.say('승인'))
+        self.say('$pj review '+first['id'])
+        self.say('$pj demo')
+        self.assertIn('없습니다',self.say('승인'))
+        self.say('$pj review '+first['id'])
+        self.assertIsNone(self.say('승인','other'))
+        self.say('승인',turn='one')
+        self.say('$pj review '+second['id'])
+        with self.assertRaisesRegex(ValueError,'이미 처리'):
+            self.say('승인',turn='one')
+        self.assertNotIn('chat_decision',self.store.get(second['id']))
+
+    def test_intake(self):
+        t = self.store.request(str(self.project),'external','fix',client='agy',from_prompt=True)
+        self.assertIn('무인 Master',self.say('승인 대기 보여줘'))
+        self.say('승인')
+        self.manager.tick()
+        self.assertEqual(self.store.get(t['id'])['state'],'inbox')
+
+    def test_skill_prompt_and_expiry(self):
+        path = self.project/'.agents/skills/demo/SKILL.md'
+        path.parent.mkdir(parents=True)
+        path.write_text('Read the manual')
+        with patch('team_chat.time.time',return_value=10):
+            self.assertIn('승인할까요',self.say('$demo 설정 수정해줘'))
+        with self.assertRaisesRegex(localrig.Notice,'만료'):
+            self.say('승인')
+        self.say('승인 대기 보여줘')
+        self.say('승인')
+        self.manager.tick()
+        self.assertTrue(self.store.rows()[0]['ops_approved'])
+
+    def test_notification_is_literal(self):
+        task = dict(chat_origin=True,state='tool_review',project=str(self.project),id='example')
+        with patch('team_chat.subprocess.check_output',return_value='tty1\n'), patch('team_chat.subprocess.run') as run:
+            team_chat.notify(task,tm.MASTER_SEAT)
+            cmd = run.call_args.args[0]
+            self.assertEqual(cmd[:3],['tmux','display-message','-l'])
+            self.assertIn('tty1',cmd)
+            self.assertIn('$pj review example',cmd[-1])
+
+    def test_master_hook_intervening_question(self):
+        event = dict(hook_event_name='UserPromptSubmit',cwd=str(self.store.home),session_id='a')
+        (self.store.root/'enabled').touch()
+        with patch.object(tm,'ROOT',self.store.root), patch.object(tm,'identity'), patch.object(tm,'Rig') as rig, \
+             patch('team_pj.Path.cwd',return_value=self.store.home), patch.dict(os.environ,OPENRIG_SESSION_NAME=tm.MASTER_SEAT):
+            rig.return_value.unattended = True
+            def submit(turn,text):
+                return pj.hook(dict(event,turn_id=turn,prompt=text))
+            self.assertIn('승인 필요',submit('a','$commit-push'))
+            self.assertIsNone(submit('b','무슨 뜻이야?'))
+            self.assertIn('없습니다',submit('c','승인'))
+            self.assertIn('승인 필요',submit('d','승인 대기 보여줘'))
+            self.assertIn('승인 접수',submit('e','승인'))
+
+    def test_mid_task_recommendation(self):
+        self.say('로그인 오류 수정해줘')
+        self.manager.tick()
+        task = self.store.rows()[0]
+        self.store.plan(task['id'],'ui','normal','test',recommend='screen evidence')
+        self.assertIn('screen evidence',self.say('승인 대기 보여줘'))
+        self.say('승인')
+        self.manager.tick()
+        self.assertEqual(self.store.get(task['id'])['state'],'waiting')

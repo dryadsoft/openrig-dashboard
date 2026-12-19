@@ -130,7 +130,8 @@ def prepare(runtime):
     tm.require(cwd.resolve()==cwd,'클라이언트 경로 확인 필요')
     skill = pj_link.official_skill().decode().replace('$pj','/pj').replace('$commit','/commit').replace('$push','/push')
     skill = skill.replace('UserPromptSubmit',adapter.event).replace('OpenRig Master 전용','OpenRig Master 접수용')
-    skill += '\n접수 후 Dashboard에서 요청과 실행 범위를 승인해야 한다. 훅이 없으면 Dashboard의 J 입력을 안내한다.\n'
+    skill = '\n'.join(line for line in skill.splitlines() if not line.startswith('- Codex Master에서'))
+    skill += '\n접수 후 Codex Master 대화 또는 Dashboard에서 요청과 실행 범위를 승인해야 한다. 훅이 없으면 Dashboard의 J 입력을 안내한다.\n'
     command = 'python3 -IB "$HOME/.local/state/openrig-dashboard/teams/clients/'+runtime+'/openrig-client.py" '+runtime
     handler = dict(type='command',command=command,timeout=30)
     settings = ({'openrig-pj':{adapter.event:[handler]}} if runtime=='agy' else
