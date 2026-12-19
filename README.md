@@ -4,7 +4,7 @@
 
 # OpenRig Dashboard
 
-**Linux 및 Mac 지원** · Herdr TUI · v2.20.9
+**Linux 및 Mac 지원** · Herdr TUI · v2.20.10
 
 무인 팀에서 [AGY 관리 좌석](TEAMS.md#agy-관리-좌석)을 선택할 수 있습니다. T → P에서 프로젝트별로 Lead를 먼저 설정하세요. 여러 소스 파일 편집, 신규 파일 작성, 코드 검토, 격리 테스트·빌드 및 Git 검토를 지원합니다. 기존 Codex Master와 일반 AGY 세션은 유지합니다.
 
