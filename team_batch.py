@@ -78,6 +78,13 @@ def capture(project,action):
     root = Path(project)
     repos = []
     collect(root,root,action,repos)
+    spec = dict(action=action,repos=repos,checks=required_checks(root))
+    require(len(json.dumps(spec,ensure_ascii=False).encode())<=16000,'검토 범위를 나눠주세요')
+    spec['digest'] = digest(spec)
+    return spec
+
+
+def required_checks(root):
     checks = ['review','tests']
     guide = root/'AGENTS.md'
     if guide.is_file() and not guide.is_symlink():
@@ -85,23 +92,26 @@ def capture(project,action):
         for key in ('scope:audit','quality:delivery','Production Loop','docs:verify'):
             if key in rules:
                 checks.append(key)
-    spec = dict(action=action,repos=repos,checks=checks)
-    require(len(json.dumps(spec,ensure_ascii=False).encode())<=16000,'검토 범위를 나눠주세요')
-    spec['digest'] = digest(spec)
-    return spec
+    return checks
 
 
 def validate(spec, result):
     require(set(result)=={'digest','groups','checks'} and result['digest']==spec['digest'],
             '검토 대상 또는 응답 형식 변경')
-    checks = result['checks']
-    require(isinstance(checks,dict) and set(spec['checks'])<=set(checks),'필수 검사 결과 누락')
+    validate_checks(spec['checks'],result['checks'])
+    validate_groups(spec,result['groups'])
+
+
+def validate_checks(required, checks):
+    require(isinstance(checks,dict) and set(required)<=set(checks),'필수 검사 결과 누락')
     for name,entry in checks.items():
         require(isinstance(entry,dict) and entry.get('status')=='PASS'
                 and isinstance(entry.get('proof'),str) and entry['proof'].strip()
                 and entry['proof'].strip().lower() not in ('actual evidence','pass','ok','todo','n/a'),
                 '미통과 검사 · '+name)
-    groups = result['groups']
+
+
+def validate_groups(spec, groups):
     require(isinstance(groups,list) and groups,'논리별 커밋 계획 누락')
     remaining = {r['path']:set(r['files'])|set(r['links']) for r in spec['repos']}
     for group in groups:

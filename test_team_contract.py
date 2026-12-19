@@ -46,8 +46,8 @@ class Completion(unittest.TestCase):
     def write(self,name,**data):
         (self.folder/(name+'.json')).write_text(json.dumps(dict(run_id=self.run,**data)))
 
-    def draft(self):
-        self.setup_task(fixture.REQUEST)
+    def draft(self,approved=None):
+        self.setup_task(fixture.REQUEST,approved=approved)
         self.assertEqual(self.current()['contract']['count'],1)
         self.answer('plan',repair='done-contract',digest=self.spec['digest'],proof='missing doc only')
         self.manager.tick()
@@ -63,6 +63,31 @@ class Completion(unittest.TestCase):
         self.answer('verdict',verdict='approve',digest=self.current()['frozen'],reason='verified evidence')
         self.manager.tick()
         self.assertEqual(self.current()['state'],'contract_publish')
+
+    def test_reapproval_preserves_repaired_document_checks(self):
+        self.draft()
+        self.approve()
+        self.manager.tick()
+        task = self.store.save(self.current(),'wait',error='retry')
+        scope = delivery.inspect_scope(str(self.project),'all-commit-push')
+        delivery.retry(self.store,task,approved=scope)
+        self.manager.tick()
+        self.assertEqual(self.current()['state'],'planning',self.current()['error'])
+        with self.assertRaisesRegex(AssertionError,'재검증 누락'):
+            self.answer('plan',**self.proposal())
+        self.assertEqual(self.git('rev-parse','HEAD'),self.old)
+
+    def test_preapproved_repair_and_push(self):
+        self.draft(approved=delivery.inspect_scope(str(self.project),'all-commit-push'))
+        self.approve()
+        self.manager.tick()
+        self.manager.tick()
+        self.assertEqual(self.current()['state'],'planning',self.current()['error'])
+        review = self.proposal()
+        review['checks']['done-contract'] = dict(status='PASS',proof='reviewed completed draft')
+        self.answer('plan',**review)
+        self.assertEqual(self.current()['state'],'archived')
+        self.assertEqual(self.git('rev-parse','@{u}'),self.current()['frozen'])
 
     def test_repair_review_and_approval(self):
         self.draft()

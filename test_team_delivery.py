@@ -41,6 +41,29 @@ class Delivery(unittest.TestCase):
         self.assertIn('verified',delivery.preview(task))
         return task
 
+    def test_dialog_approved_staged_push(self):
+        scope = delivery.inspect_scope(str(self.project),'commit-push')
+        self.setup_task('커밋 푸시',approved=scope)
+        self.answer('plan',digest=scope['delivery']['digest'],subject='Update item',proof='diff inspected',
+                    checks={k:dict(status='PASS',proof='observed '+k) for k in scope['required']})
+        self.assertEqual(self.current()['state'],'archived')
+        self.assertEqual(self.git('rev-parse','@{u}'),self.current()['frozen'])
+        self.assertEqual(self.git('status','--short'),'?? unrelated')
+
+    def test_secret_in_intermediate_outgoing_commit(self):
+        (self.project/'item').write_text('ghp_'+'a'*24)
+        self.git('commit','-qam','first')
+        (self.project/'item').write_text('clean')
+        self.git('commit','-qam','second')
+        with self.assertRaisesRegex(ValueError,'민감'):
+            delivery.inspect_scope(str(self.project),'push')
+
+    def test_staged_consent_invalidated_on_change(self):
+        scope = delivery.inspect_scope(str(self.project),'commit')
+        self.git('add','unrelated')
+        with self.assertRaisesRegex(ValueError,'대상 변경'):
+            self.store.request(str(self.project),'event','커밋',approved=scope)
+
     def test_review_then_approved_push_and_no_replay(self):
         task = self.review()
         self.manager.tick()

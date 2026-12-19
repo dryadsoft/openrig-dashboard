@@ -595,12 +595,65 @@ def read_line(win, title, *, require_text=False):
         win.timeout(250)
 
 
+def conversation(win, question, body):
+    """A fresh typed reply on the last page is the only affirmative input."""
+    reply = ''
+    page = 0
+    if isinstance(win,DashboardWindow):
+        win.pending.clear()
+        c.flushinp()
+    win.timeout(-1)
+    try:
+        while True:
+            h,w = win.getmaxyx()
+            win.erase()
+            if h<10 or w<38:
+                put(win,0,0,'38열 × 10행 이상 필요 · Esc 보류',4)
+                win.refresh()
+                if win.get_wch() in ('\x1b','\x03'):
+                    return None
+                continue
+            lines = [part for line in body.split('\n') for part in (wrap(line,w-5) or [''])]
+            lines.extend(['',*wrap('Master  '+question,w-5)])
+            size = h-6
+            last = (len(lines)-1)//size
+            page = min(page,last)
+            put(win,0,1,f'Master Lead 대화  {page+1}/{last+1}',1,True)
+            for i,line in enumerate(lines[page*size:(page+1)*size]):
+                put(win,2+i,2,line)
+            put(win,h-3,2,'나  › '+reply+'▏' if page==last else '→ 다음 페이지',1,True)
+            put(win,h-2,2,'승인 / 거절 + Enter · Esc 보류' if page==last else '← → 이동 · Esc 보류',4)
+            win.refresh()
+            key = win.get_wch()
+            if key in ('\x1b','\x03'):
+                return None
+            if key in (c.KEY_LEFT,c.KEY_RIGHT,c.KEY_RESIZE):
+                reply = ''
+                if key!=c.KEY_RESIZE:
+                    page = max(0,min(last,page+(1 if key==c.KEY_RIGHT else -1)))
+            elif page==last:
+                if key in ('\n','\r',c.KEY_ENTER):
+                    answer = reply.strip().lower()
+                    if answer in ('승인','approve','거절','reject'):
+                        return answer in ('승인','approve')
+                    reply = ''
+                elif key in (c.KEY_BACKSPACE,'\x7f','\b'):
+                    reply = delete_input_character(reply)
+                elif key=='\x15':
+                    reply = ''
+                elif isinstance(key,str) and key.isprintable() and len(reply)<12:
+                    reply = unicodedata.normalize('NFC',reply+key)
+    finally:
+        win.timeout(250)
+
+
 def ask(win,title,body=None,*,mode='confirm'):
     if body is None:
         return read_line(win, title, require_text=mode=='assignment')
+    if mode=='conversation':
+        return conversation(win,title,body)
     hint = {
         'confirm': 'Y  확인   그 외  취소',
-        'git': 'Y  마지막 페이지에서 실행   Esc  취소',
         'detail': '아무 키나 눌러 돌아가기',
         'assignment': 'Y 등록   N 목록   Esc / X 닫기',
         'assignment_error': 'Tab 작업 큐   N 목록   Esc / X 닫기',
@@ -629,9 +682,6 @@ def ask(win,title,body=None,*,mode='confirm'):
                 continue
             if key==c.KEY_LEFT:
                 page=max(0,page-1)
-                continue
-            if mode=='git' and key in ('Y','y') and page<pages-1:
-                page+=1
                 continue
             if mode in ('assignment', 'assignment_error'):
                 # Extra line endings from the task must never reach seat Enter.
@@ -1192,6 +1242,12 @@ def main(win):
                 valid=False
                 msg='조회 실패 · '+(str(exc) if isinstance(exc,Notice) else type(exc).__name__)
             due=time.monotonic()+5
+            if os.getenv('OPENRIG_DASHBOARD_SMOKE')!='1':
+                import team_panel
+                try:
+                    msg=team_panel.pending_dialog(sys.modules[__name__],win) or msg
+                except Exception as exc:
+                    msg='Master 대화 확인 필요 · '+str(exc)
         if data: draw(win,data,idx,queue_mode,pos,msg,project)
         else:
             put(win,0,1,'M 복구·업데이트   R 재시도   X 닫기',1,True)
@@ -1271,10 +1327,12 @@ def main(win):
                     if not project:
                         raise Notice('P에서 프로젝트를 선택하세요')
                     body=ask(win,'작업 입력  →  Master Lead',mode='assignment')
-                    if body and ask(win,'Master Lead 작업 등록',projects.task(project,body)+tm.team_contract.notice(body),mode='assignment'):
+                    if body:
+                        import team_panel
+                        projects.task(project,body)
                         ledger=tm.Ledger()
                         try:
-                            msg='등록됨 · '+ledger.request(project,uuid.uuid4().hex,body)['id']
+                            msg=team_panel.register(sys.modules[__name__],win,ledger,project,body)
                         finally:
                             ledger.db.close()
                     continue
@@ -1305,7 +1363,7 @@ def main(win):
                     win.refresh()
                     msg=change(k,wake)
         except CloseDashboard: return
-        except Notice as exc: msg=str(exc)
+        except (Notice,ValueError) as exc: msg=str(exc)
         except Exception as exc: msg='실행 결과 확인 필요 · '+type(exc).__name__
         if key=='q':
             if msg:

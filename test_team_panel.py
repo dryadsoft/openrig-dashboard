@@ -3,6 +3,7 @@ from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch
 
+import dashboard
 import localrig
 import team_manager
 import team_panel
@@ -49,19 +50,40 @@ class PanelTests(unittest.TestCase):
             run.assert_not_called()
             self.ui.ask.return_value=True
             self.run_panel(['y','x'])
+            run.assert_not_called()
+            self.run_panel(['\n','x'])
+            self.assertEqual(self.ui.ask.call_args.kwargs['mode'],'conversation')
             run.assert_called_once_with(self.ledger,task)
 
     def test_git_retry_only_after_scope_confirmation(self):
         task = dict(id='old',state='planning',project='/project',error='blocked',
                     request='변경된파일 모두 commit push 진행해')
         self.ledger.rows.return_value = [task]
-        with patch('team_delivery.retry') as retry, patch('team_delivery.execute') as run:
+        scope = dict(delivery=dict(head='123',branch='trunk'),contract=None,required=['review'])
+        with patch('team_delivery.inspect_scope',return_value=scope), patch('team_delivery.retry') as retry, patch('team_delivery.execute') as run:
             self.ui.ask.return_value=False
             self.run_panel(['g','x'])
             retry.assert_not_called()
             self.ui.ask.return_value=True
             self.run_panel(['g','x'])
-            retry.assert_called_once_with(self.ledger,task)
+            retry.assert_called_once_with(self.ledger,task,approved=scope)
+            run.assert_not_called()
+
+    def test_dialog_needs_full_reply_on_last_page(self):
+        with patch.object(dashboard,'put'):
+            for keys,expected in [('Y\n\x1b',None),('거절\n',False),('승인\n',True),('approve\n',True)]:
+                self.win.get_wch.side_effect = keys
+                self.assertIs(dashboard.ask(self.win,'실행할까요?','대상',mode='conversation'),expected)
+            self.win.get_wch.side_effect = [*'승인\n',dashboard.c.KEY_RIGHT,*'Y\n\x1b']
+            self.assertIsNone(dashboard.conversation(self.win,'실행할까요?', '대상\n'*21))
+
+    def test_pending_opens_without_key_and_does_not_repeat_after_escape(self):
+        task = dict(id='one',state='git_review',request='커밋',route='git')
+        self.ledger.rows.return_value = [task]
+        self.ui.ask.return_value = None
+        with patch('team_delivery.preview',return_value='preview'),patch('team_delivery.execute') as run:
+            self.run_panel(['y','y','x'])
+            self.ui.ask.assert_called_once()
             run.assert_not_called()
 
     def test_cancelled_confirmation_does_not_request(self):

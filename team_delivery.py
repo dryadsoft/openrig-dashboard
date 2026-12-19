@@ -46,7 +46,7 @@ def git(project, *args):
         raise ValueError('Git 응답 시간 초과') from exc
     if result.returncode:
         command = 'push' if args[0]=='-c' and 'push' in args else args[0]
-        help_text = {'commit':'커밋 훅과 인덱스 확인','push':'원격 변경·권한·훅 확인 후 Y로 재개 검토',
+        help_text = {'commit':'커밋 훅과 인덱스 확인','push':'원격 변경·권한·훅 확인 후 대화에서 재개 검토',
                      'diff':'변경 내용과 공백 오류 확인','ls-remote':'원격 연결과 읽기 권한 확인'}
         raise ValueError('Git '+command+' 실패 · '+help_text.get(command,'저장소 상태 확인 필요'))
     return result.stdout.decode().rstrip('\n')
@@ -109,20 +109,74 @@ def retry_action(task):
     if task['state']=='git_proposed':
         return task.get('suggestion')
     if (task['state']=='git_review' or (task['state'] in ('planning','inbox') and task.get('error'))
-            or (task['state']=='git_check' and not task.get('progress') and 'repos' in (task.get('delivery') or {}))):
+            or (task['state']=='git_check' and not task.get('progress') and (task.get('git_hold') or 'repos' in (task.get('delivery') or {})))):
         return intent(task['request']) or task.get('confirmed_scope')
 
 
-def retry(store,task):
+def inspect_scope(project, action):
+    import team_batch
+    import team_contract
+    require(not os.getenv('OPENRIG_SESSION_NAME'),'로컬 Dashboard 전용입니다')
+    spec = snapshot(project,action)
+    if 'repos' not in spec:
+        # Check every outgoing change, including secrets deleted in a later commit.
+        for revision in spec.get('commits',[None]):
+            args = (['diff',spec['head'],spec['tree']] if revision is None else
+                    ['diff-tree','--root','-m','-r','--no-commit-id',revision])
+            flags = ['--no-renames','--no-textconv','--no-ext-diff']
+            names = git(project,*args,*flags,'--name-only','-z','--').split('\0')[:-1]
+            require(all(n.isprintable() and not team_batch.UNSAFE.search(n) for n in names),
+                    '민감 파일 또는 생성물 확인 필요')
+            diff = git(project,*args,*flags,'-p','--')
+            require('Binary files ' not in diff and not team_batch.SECRET.search(diff.encode()),
+                    '바이너리 또는 민감 정보 확인 필요')
+    return dict(delivery=spec,contract=team_contract.candidate(project,spec),
+                required=spec.get('checks') or team_batch.required_checks(Path(project)))
+
+
+def consent(project,event,request,attempt,scope):
+    from team_batch import digest
+    return digest([project,event,request,attempt,scope])
+
+
+def verify_consent(task):
+    added = task.get('contract_added')
+    inherited = added and not task.get('approved_after_repair')
+    scope = dict(delivery=task['contract_source'] if inherited else task['delivery'],
+                 contract=added if inherited else task.get('contract'),required=task['required'])
+    require(task['git_consent']==consent(task['project'],task['event'],task['request'],
+                                         task['attempt']-int(bool(inherited)),scope),'승인 범위 변경')
+    current = inspect_scope(task['project'],task['delivery']['action'])
+    require(current==dict(delivery=task['delivery'],contract=task.get('contract'),required=task['required']),
+            '승인 후 Git 대상 변경 · 재검토 필요')
+    if added:
+        import team_contract
+        team_contract.verify_added(task)
+
+
+def reviewed(store,task,**fields):
+    if task.get('git_consent'):
+        return execute(store,task,reviewed_fields=fields)
+    return store.save(task,'git_review',state='git_review',route='git',**fields)
+
+
+def retry(store,task,*,approved=None):
     localrig.local_only()
     action = retry_action(task)
     require(action and task.get('unattended',True) and not os.getenv('OPENRIG_SESSION_NAME'),'Dashboard Git 재검토 대상이 아닙니다')
-    import team_contract
-    spec = snapshot(task['project'],action)
-    contract = team_contract.candidate(task['project'],spec)
+    scope = inspect_scope(task['project'],action)
+    require(approved is None or approved==scope,'승인 후 대상 변경 · 다시 확인하세요')
+    if task.get('contract_added'):
+        import team_contract
+        team_contract.verify_added(task)
+        require(scope['delivery']==task['delivery'],'문서 보완 후 범위 변경 · 새 요청 필요')
+    contract = scope['contract']
+    grant = consent(task['project'],task['event'],task['request'],task['attempt']+1,scope) if approved else None
     require(not (contract and task.get('repair_started')),'완료 문서 재생성 차단 · 직접 확인 필요')
     return store.save(task,'git_retry',state='inbox',attempt=task['attempt']+1,route='git',
-                      contract=contract,confirmed_scope=action,routing=1,unattended=True,delivery=spec,
+                      contract=contract,confirmed_scope=action,routing=1,unattended=True,
+                      delivery=scope['delivery'],required=scope['required'],git_consent=grant,
+                      approved_after_repair=bool(task.get('contract_added')),git_hold=False,declined=False,
                       review=None,subject=None,reason=None)
 
 
@@ -142,7 +196,7 @@ def preview(task):
         team_contract.verify_added(task)
     if not resumable(task):
         require(task['state']=='git_review' and snapshot(project,spec['action'])==spec,
-                'Git 대상 변경 · G로 다시 검토하세요')
+                'Git 대상 변경 · 범위를 다시 확인하세요')
     if 'repos' in spec:
         from team_batch import describe
         return describe(task)
@@ -157,12 +211,16 @@ def preview(task):
     return '\n'.join(lines)
 
 
-def execute(store, task):
-    """Only called by the foreground UI after the user approves the displayed snapshot."""
-    preview(task)
+def execute(store, task, *, reviewed_fields=None):
+    """Claim the exact ledger version before any Git side effect."""
+    if reviewed_fields is not None:
+        verify_consent(task)
+    fields = reviewed_fields or {}
+    preview(dict(task,state='git_review',**fields) if reviewed_fields else task)
     spec = task['delivery']
     project = task['project']
-    saved = store.save(task,'git_authorized',state='git_running',git_pid=os.getpid())
+    saved = store.save(task,'git_authorized',state='git_running',git_pid=os.getpid(),route='git',**fields)
+    task = saved
     if 'repos' in spec:
         from team_batch import deliver
         return deliver(store,saved)

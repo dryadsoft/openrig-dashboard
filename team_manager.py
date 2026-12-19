@@ -149,7 +149,7 @@ class Ledger:
                 team_lessons.used(self.db,new['lesson_context'].get(role,[]))
         return new
 
-    def request(self, project, event, text, parent=None):
+    def request(self, project, event, text, parent=None, *, approved=None):
         require(event.strip() and text.strip(), '요청 ID와 내용이 필요합니다')
         project = projects.resolve(project)
         require(project in projects.load()[1], 'P 메뉴에서 프로젝트를 먼저 등록하세요')
@@ -161,6 +161,11 @@ class Ledger:
             prior = self.get(key)
             require(all(prior[k] == v for k,v in fields.items()), '요청 ID 충돌')
             return prior
+        if approved:
+            action = team_delivery.intent(text)
+            require(action and approved==team_delivery.inspect_scope(project,action),'승인 후 대상 변경 · 다시 확인하세요')
+            fields.update(**approved,routing=1,unattended=True,
+                          git_consent=team_delivery.consent(project,event,text,1,approved))
         return self.save(dict(id=key, name='team-'+key, attempt=1, created=time.time(),
                               **fields), 'request', state='inbox')
 
@@ -352,6 +357,8 @@ class Manager:
                 contract = team_contract.candidate(t['project'],spec)
                 t = s.save(t,'routing',routing=1,delivery=spec,unattended=True,git_classifier=True,
                            contract=contract)
+            if t.get('git_consent'):
+                team_delivery.verify_consent(t)
             enqueue(MASTER_SEAT,queue_id(t,'plan'),team_policy.plan_body(t),team_policy.TAG)
             return s.save(t,'registered',state='planning',unattended=True)
         if state!='inbox':
@@ -375,14 +382,20 @@ class Manager:
                             require({'done-contract','docs:verify','scope:audit'}<=set(result.get('checks',{})),
                                     '완료 문서와 변경 범위 재검증 누락')
                         team_batch.validate(spec,result)
-                        return s.save(t,'git_review',state='git_review',route='git',
-                                      review=result,proposals=master_note)
+                        return team_delivery.reviewed(s,t,review=result,proposals=master_note)
+                    if t.get('git_consent'):
+                        import team_batch
+                        team_batch.validate_checks(t['required'],result.get('checks'))
+                        result = dict(result)
+                        checks = result.pop('checks')
+                    else:
+                        checks = None
                     subject = result.get('subject','')
                     require(set(result)=={'digest','subject','proof'} and result['digest']==spec['digest']
                             and team_routes.text(subject,160) and subject.isprintable()
                             and team_routes.text(result['proof']),'Git 검토 근거 확인 필요')
-                    return s.save(t,'git_review',state='git_review',route='git',subject=subject,
-                                  reason=result['proof'],proposals=master_note)
+                    return team_delivery.reviewed(s,t,subject=subject,reason=result['proof'],
+                                                  proposals=master_note,git_checks=checks)
                 if t.get('git_classifier') and result.get('route')=='git':
                     action = result.get('action')
                     require(action in ('all-commit','all-commit-push') and set(result)=={'route','action'}
@@ -683,7 +696,10 @@ class Manager:
                 if isinstance(exc,KeyError):
                     detail += ' '+str(exc)
                 current = self.store.get(t['id'])
-                if current['error']!=detail:
+                if (current.get('git_consent') and current['state'] in ('planning','inbox')
+                        and current['attempt']==t['attempt'] and current['state']==t['state']):
+                    self.store.save(current,'git_hold',state='git_check',git_consent=None,git_hold=True,error=detail[:250])
+                elif current['error']!=detail:
                     self.store.save(current,'wait',error=detail[:250])
 
     def service(self, once=False):

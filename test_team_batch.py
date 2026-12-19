@@ -55,6 +55,52 @@ class Batch(unittest.TestCase):
         self.assertEqual(delivery.intent('모두 커밋해줘'),'all-commit')
         self.assertEqual(delivery.intent('commit push'),'commit-push')
 
+    def test_typo_suggestion_waits_for_conversation_then_runs(self):
+        import team_panel
+        from unittest.mock import Mock
+        self.setup_task('변겻된파일 모두 commit push 진행해')
+        self.answer('plan',route='git',action='all-commit-push')
+        ui,win = Mock(),Mock()
+        ui.ask.return_value = None
+        team_panel.pending_dialog(ui,win,self.store)
+        self.assertEqual(self.current()['state'],'git_proposed')
+        self.assertIn('전체 커밋·푸시',ui.ask.call_args.args[1])
+        ui.ask.return_value = True
+        team_panel.respond(ui,win,self.store,self.current())
+        self.manager.tick()
+        self.answer('plan',**self.proposal())
+        self.assertEqual(self.current()['state'],'archived')
+        self.assertEqual(self.git('rev-parse','@{u}'),self.current()['frozen'])
+
+    def test_preapproved_two_repos(self):
+        self.child()
+        scope = delivery.inspect_scope(str(self.project),'all-commit-push')
+        self.setup_task(REQUEST,approved=scope)
+        self.answer('plan',**self.proposal())
+        self.manager.tick()
+        self.assertEqual(self.current()['state'],'archived')
+        self.assertEqual(self.git('rev-parse','HEAD:apps/child'),self.git('-C','apps/child','rev-parse','@{u}'))
+        self.assertEqual(self.git('rev-parse','@{u}'),self.current()['frozen'])
+
+    def test_failed_review_revokes_consent(self):
+        self.setup_task(REQUEST,approved=delivery.inspect_scope(str(self.project),'all-commit-push'))
+        review = self.proposal()
+        review['checks']['tests']['status'] = 'FAIL'
+        with self.assertRaisesRegex(AssertionError,'미통과'):
+            self.answer('plan',**review)
+        self.manager.tick()
+        self.assertEqual(self.current()['state'],'git_check')
+        self.assertIsNone(self.current()['git_consent'])
+        self.assertEqual(self.git('rev-parse','HEAD'),self.old)
+
+    def test_preapproved_drift(self):
+        self.setup_task(REQUEST,approved=delivery.inspect_scope(str(self.project),'all-commit-push'))
+        (self.project/'new').write_text('after approval')
+        with self.assertRaisesRegex(AssertionError,'변경'):
+            self.answer('plan',**self.proposal())
+        self.assertEqual(self.current()['state'],'git_check')
+        self.assertEqual(self.git('rev-parse','HEAD'),self.old)
+
     def test_two_repos_grouped_push(self):
         self.child()
         task = self.review()

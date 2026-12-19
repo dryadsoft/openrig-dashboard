@@ -53,7 +53,7 @@ class Tests(unittest.TestCase):
         (tm.ROOT / 'enabled').touch()
         win = Mock()
         win.getmaxyx.return_value = (24, 80)
-        win.get_wch.side_effect = ['q', '일', '\n', 'y', 'x']
+        win.get_wch.side_effect = ['q', '일', '\n', '승', '인', '\n', 'x']
         project = str(tm.ROOT)
         with patch.dict(os.environ, {'OPENRIG_DASHBOARD_SMOKE':'0'}), \
                 patch.object(d, 'c'), patch.object(d, 'put'), patch.object(d, 'draw'), \

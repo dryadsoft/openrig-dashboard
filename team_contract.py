@@ -13,13 +13,8 @@ from team_delivery import require
 
 BASE = 'docs/00_governance/multi-agent'
 RUNS = BASE+'/runs'
-NOTICE = '\n검증된 작업의 누락된 done-contract 한 건과 필요한 문서 이력 링크를 Master 검토 후 원본에 추가합니다. Git 실행은 별도 승인합니다.'
 HISTORY = 'docs/history.md'
 FIELDS = ('acceptance','exceptions','manual','risk','rollback','harness')
-
-
-def notice(request):
-    return NOTICE if team_delivery.intent(request)=='all-commit-push' else ''
 
 
 def read(root, name):

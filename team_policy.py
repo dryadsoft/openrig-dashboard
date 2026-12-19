@@ -101,7 +101,9 @@ def plan_body(task):
                 checks = sorted(set(checks)|{'done-contract','docs:verify','scope:audit'})
             return message(task,'plan',
                 extra+'Your ONLY task is a read-only review. The host handles staging, commit and push '
-                'separately after human approval. Do not execute these operations or access the network. '
+                + ('within the user-approved scope after checks pass. ' if task.get('git_consent')
+                   else 'separately after human approval. ') +
+                'Do not execute these operations or access the network. '
                 'Confirm the request covers all changes and matches snapshot.action. Inspect staged, '
                 'unstaged and untracked files in each repo, including child links. Read applicable AGENTS.md. '
                 'Run permitted required tests or inspect existing evidence matching this exact change. '
@@ -111,6 +113,14 @@ def plan_body(task):
                 dict(digest=spec['digest'],groups=[dict(repo='.',subject='short subject',files=['relative path'])],
                      checks={key:dict(status='PASS',proof='actual evidence') for key in checks}),
                 project=task['project'],snapshot=spec)
+        if task.get('git_consent'):
+            return message(task,'plan','Read-only Git review. Never commit, push or access the network. '
+                           'The user approved this exact scope. Inspect staged changes or every outgoing commit, '
+                           'sensitive data and project rules. Verify required checks with matching evidence. '
+                           'If uncertain or missing evidence return {"blocked":"reason and next step"}.',
+                           dict(digest=spec['digest'],subject='summary',proof='reviewed changes',
+                                checks={k:dict(status='PASS',proof='actual evidence') for k in task['required']}),
+                           project=task['project'],snapshot=spec)
         return message(task,'plan','Read-only Git review. Do not commit, push or make network requests. '
                        'Inspect the exact staged diff for commit or the listed existing commits for push. '
                        'Verify repository checks, scope, and sensitive files. If uncertain return blocked. '

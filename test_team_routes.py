@@ -11,7 +11,7 @@ class Routing(unittest.TestCase):
     setUp = fixture.ManagerTests.setUp
     restart = fixture.ManagerTests.restart
 
-    def setup_task(self, request='오타 수정'):
+    def setup_task(self, request='오타 수정', *, approved=None):
         self.rig.unattended = True
         self.rig.version = '1.0.0'
         self.rig.address = lambda name,role: tm.MASTER_SEAT if role=='master' else role+'@'+name
@@ -19,7 +19,7 @@ class Routing(unittest.TestCase):
         self.manager.verify_role = Mock()
         self.start = Mock(side_effect=lambda name,**kw:self.rig.teams.update({name:'ready'}))
         self.rig.start = self.start
-        self.key = self.store.request(str(self.project),'event',request)['id']
+        self.key = self.store.request(str(self.project),'event',request,approved=approved)['id']
         self.manager.tick()
 
     def current(self):

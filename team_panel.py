@@ -3,6 +3,8 @@ from collections import Counter
 import curses as c
 from datetime import datetime
 import json
+from pathlib import Path
+import re
 import sqlite3
 import time
 import uuid
@@ -10,7 +12,6 @@ import uuid
 import team_profiles
 import team_routes
 import team_delivery
-import team_contract
 
 
 def _json(value):
@@ -97,7 +98,7 @@ def _configure(ui, win, root, project, task):
             raise ValueError('프로젝트 또는 작업별 버전 고정 필요')
         team_advisors.validate(team_profiles._validate_profile(value))
         body+='\n이 범위의 무인 작업 요청 원문이 선택한 외부 모델로 전달됩니다. 독립 검증은 유지됩니다.'
-    if ui.ask(win, '향후 배정 설정 변경', body):
+    if ui.ask(win, '향후 배정 설정을 변경할까요?', body,mode='conversation'):
         team_profiles.configure(root, scope, target, role, mode, value)
         return '실행 프로필 설정 저장됨'
     return ''
@@ -132,10 +133,103 @@ def _statistics(ui, win, root, task):
     recommendation = recommendations[0]
     ui.ask(win, '프로젝트 실행 프로필 추천', _json(recommendation), mode='detail')
     if recommendation['eligible'] and ui.ask(
-            win, '추천 프로필 수동 고정', f'{project}\n{role}\n{_json(candidate)}'):
+            win, '추천 프로필을 고정할까요?', f'{project}\n{role}\n{_json(candidate)}',mode='conversation'):
         team_profiles.configure(root, 'project', project, role, 'manual', candidate)
         return '추천 프로필을 프로젝트에 고정했습니다'
     return '비교 완료'
+
+
+def register(ui,win,ledger,project,body,waiting=''):
+    event = uuid.uuid4().hex
+    action = team_delivery.intent(body)
+    if action:
+        scope = ask_scope(ui,win,project,body,action,waiting)
+        if not scope:
+            return '등록하지 않았습니다'
+        task = ledger.request(project,event,body,approved=scope)
+    else:
+        if not ui.ask(win,'이 요청을 등록할까요?',project+'\n'+body+waiting,mode='conversation'):
+            return '등록하지 않았습니다'
+        task = ledger.request(project,event,body)
+    return '등록됨 · '+task['id']
+
+
+def ask_scope(ui,win,project,body,action,waiting=''):
+    scope = team_delivery.inspect_scope(project,action)
+    spec = scope['delivery']
+    labels = {'commit':'스테이징 파일 커밋','commit-push':'스테이징 파일 커밋·푸시',
+              'push':'기존 커밋 푸시','all-commit':'전체 커밋','all-commit-push':'전체 커밋·푸시'}
+    lines = [project+waiting,'요청  '+body,labels[action]]
+    if 'repos' in spec:
+        lines.append('하위 저장소와 미추적 파일 포함')
+    for repo in spec.get('repos',[spec]):
+        path = repo.get('path','.')
+        lines.append(path+' · '+repo['branch']+' · '+repo['head'][:12])
+        if 'remote' in repo:
+            url = team_delivery.git(Path(project)/path,'remote','get-url','--push','origin')
+            lines.append('origin → '+re.sub(r'://[^/]*@','://',url).split('?')[0])
+        lines.extend('  '+name for name in [*repo.get('files',[]),*repo.get('links',[]),*repo.get('commits',[])])
+    if scope['contract']:
+        lines.append('검토 후 추가할 문서  '+scope['contract']['file'])
+        if scope['contract']['history']:
+            lines.append('docs/history.md 링크 한 줄 추가')
+    lines.append('필수 검사  '+', '.join(scope['required']))
+    answer = ui.ask(win,'검증 통과 후 추가 확인 없이 '+labels[action]+' 작업을 진행할까요?',
+                    '\n'.join(lines),mode='conversation')
+    return scope if answer is True else (False if answer is False else None)
+
+
+def needs_reply(task):
+    return (task['state'] in ('git_proposed','git_review','recommendation')
+            or team_delivery.resumable(task) or bool(team_delivery.retry_action(task)))
+
+
+def respond(ui,win,ledger,task,*,retry=False):
+    import localrig
+    localrig.local_only()
+    context = task['id']+' · '+task['request']+'\n'
+    if task['state']=='recommendation':
+        answer = ui.ask(win,'이 팀 구성으로 배정할까요?',context+task['project']+'\n'+
+                        task['recommendation']+'\n'+_json(task['profiles']),mode='conversation')
+        if answer is True:
+            ledger.accept(task)
+            return '승인한 프로필로 배정 대기'
+    elif not retry and (team_delivery.resumable(task) or task['state']=='git_review'):
+        summary = team_delivery.preview(task)
+        answer = ui.ask(win,'표시된 Git 작업을 실행할까요?',context+summary,mode='conversation')
+        if answer is True:
+            done = team_delivery.execute(ledger,task)
+            return done.get('report') or done['error']
+    else:
+        scope = ask_scope(ui,win,task['project'],context+task.get('error',''),team_delivery.retry_action(task))
+        answer = scope
+        if scope:
+            team_delivery.retry(ledger,task,approved=scope)
+            return '재검토 등록 · 검증 통과 후 자동 실행'
+    if answer is False:
+        ledger.save(task,'declined',declined=True,error=task.get('error',''))
+        return '거절했습니다 · 자동 실행 없음'
+    return '보류했습니다 · T에서 해당 작업을 선택해 대화를 다시 열 수 있습니다'
+
+
+def pending_dialog(ui,win,ledger=None):
+    import team_manager as tm
+    if ledger is None:
+        if not (tm.ROOT/'master'/'tasks.sqlite').is_file():
+            return
+        ledger = tm.Ledger()
+        try:
+            return pending_dialog(ui,win,ledger)
+        finally:
+            ledger.db.close()
+    seen = getattr(win,'_master_questions',None)
+    if not isinstance(seen,set):
+        seen = win._master_questions = set()
+    for task in ledger.rows():
+        key = (task['id'],task.get('version'))
+        if key not in seen and not task.get('declined') and needs_reply(task):
+            seen.add(key)
+            return respond(ui,win,ledger,task)
 
 
 def panel(ui, win, project):
@@ -148,6 +242,10 @@ def panel(ui, win, project):
     message = ''
     try:
         while True:
+            try:
+                message = pending_dialog(ui,win,ledger) or message
+            except (ValueError,RuntimeError,OSError,sqlite3.Error,localrig.Notice) as exc:
+                message = str(exc)
             rows = ledger.rows()
             index = min(index, max(0, len(rows) - 1))
             task = rows[index] if rows else None
@@ -173,15 +271,14 @@ def panel(ui, win, project):
                        f"{row['id']} · {route}", 5 if i == index else 1)
                 phase = {'job':'계획','build':'구현','checks':'검증','summary':'취합','verdict':'판정'}
                 stage = phase.get(row.get('phase')) if row['state'] in ('running','evaluation') else None
-                note = ('['+stage+'] ' if stage else '') + (row.get('error') or row.get('report') or row['request'])
+                note = ('[거절] ' if row.get('declined') else '') + ('['+stage+'] ' if stage else '') + (row.get('error') or row.get('report') or row['request'])
                 ui.put(win, y+1, 3, note, 4 if row.get('error') else 3)
             if not rows:
                 ui.put(win, 4, 1, '등록된 작업 없음', 2)
             ui.put(win, h-4, 1, message, 2)
-            resume = task and team_delivery.resumable(task)
-            approval = {'git_review':'  Y Git 검토·승인','recommendation':'  Y 추천 승인'}
-            suffix = '  Y Git 재개 검토' if resume else approval.get(task['state'] if task else '','')
-            ui.put(win, h-3, 1, '↑↓ 선택  Enter 상세  N 접수  C 취소'+suffix, 1)
+            dialog = task and needs_reply(task)
+            enter = '대화' if dialog else '상세'
+            ui.put(win,h-3,1,'↑↓ 선택  Enter '+enter+'  D 상세  N 접수  C 취소',1)
             retry = team_delivery.retry_action(task) if task else None
             hint = 'G Git 재검토  ' if retry else ''
             ui.put(win, h-2, 1, hint+'P 실행 프로필  S 성과·추천  R 새로고침  Esc 뒤로', 1)
@@ -198,39 +295,24 @@ def panel(ui, win, project):
                 continue
             message = ''
             try:
-                if key in ('\n', '\r', c.KEY_ENTER) and task:
+                if key in ('\n','\r',c.KEY_ENTER) and dialog:
+                    message = respond(ui,win,ledger,task)
+                elif key in ('d','D','\n','\r',c.KEY_ENTER) and task:
                     ui.ask(win, '작업 상세', task_detail(task, ledger.history(task['id']), tm.LABEL),
                            mode='detail')
                 elif key in ('g','G') and retry:
-                    scope = '모든 변경 및 하위 저장소 · 미추적 파일 포함' if retry.startswith('all-') else '기존 Git 대상'
-                    if retry=='all-commit-push':
-                        scope += team_contract.NOTICE
-                    if ui.ask(win,'Git 재검토 요청 · 실행은 검토 후 별도 승인',
-                              '\n'.join([task['project'],task['request'],retry,scope])):
-                        team_delivery.retry(ledger,task)
-                        message='새 검토 요청 등록 · 기존 실행 승인 없음'
-                elif key in ('y','Y') and task and (resume or task['state']=='git_review'):
-                    summary = team_delivery.preview(task)
-                    if ui.ask(win,'Git 실행 승인 · 표시된 대상에만 적용',summary,mode='git'):
-                        done = team_delivery.execute(ledger,task)
-                        message = done.get('report') or done['error']
-                elif key in ('y','Y') and task and task['state']=='recommendation':
-                    localrig.local_only()
-                    if ui.ask(win, '추천 팀 승인', task['recommendation']+'\n'+_json(task['profiles'])):
-                        ledger.accept(task)
-                        message='승인한 프로필로 배정 대기'
+                    message = respond(ui,win,ledger,task,retry=True)
                 elif key in ('n', 'N'):
                     localrig.local_only()
                     if not project:
                         raise ValueError('P 메뉴에서 프로젝트를 먼저 선택하세요')
                     body = ui.read_line(win, 'Master Lead 작업 요청', require_text=True)
                     waiting = '' if enabled else '\n서비스 비활성 · 접수 후 서비스 시작 대기'
-                    if body and ui.ask(win, '작업 등록 확인', f'{project}\n\n{body}{waiting}'+team_contract.notice(body)):
-                        new = ledger.request(project, str(uuid.uuid4()), body)
-                        message = f"작업 등록됨 · {new['id']}"
+                    if body:
+                        message = register(ui,win,ledger,project,body,waiting)
                 elif key in ('c', 'C') and task:
                     localrig.local_only()
-                    if ui.ask(win, '선택 작업 취소 요청', f"{task['id']}\n{task['request']}"):
+                    if ui.ask(win, '이 작업을 취소할까요?', f"{task['id']}\n{task['request']}",mode='conversation'):
                         ledger.cancel(task['id'])
                         message = '취소 요청 저장됨 · 처리 상태를 확인하세요'
                 elif key in ('p', 'P'):
