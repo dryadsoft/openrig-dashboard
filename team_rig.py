@@ -12,7 +12,6 @@ from pathlib import Path
 
 import localrig
 import recovery
-import team_policy
 
 
 PODS = {'master': 'orch', 'lead': 'orch', 'build': 'dev', 'qa': 'dev', 'review': 'dev'}
@@ -90,33 +89,12 @@ class Rig:
         roles = set(profiles)
         require(roles == {'master'} if name == 'team-master' else
                 'lead' in roles and roles <= {'lead', 'build', 'review', 'qa'}, '팀 역할 오류')
-        pins = {p['runtime_version'] for p in profiles.values() if p.get('runtime_version')}
-        require(len(pins)<=1, '팀 런타임 버전 충돌')
-        pin = next(iter(pins),None)
+        import team_seats
+        agy,pin = team_seats.preflight(self.root,self.unattended,profiles)
         pods = {}
         files = {}
-        for role, profile in sorted(profiles.items()):
-            require(profile.get('runtime') == 'codex' and
-                    re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9._-]*', profile.get('model') or '') and
-                    profile.get('effort') in ('low', 'medium', 'high', 'xhigh'), '실행 프로필 미지원')
-            require(not profile.get('account_ref') and not profile.get('permissions'),
-                    '계정 또는 개별 권한 프로필 적용 미지원')
-            directory = 'agents/' + role
-            files[directory + '/role.md'] = instructions[role]
-            files[directory + '/agent.yaml'] = json.dumps({
-                'name': role, 'version': '1.0', 'description': role,
-                'defaults': {'runtime': 'codex'}, 'profiles': {'default': {'uses': {
-                    'skills': [], 'plugins': [], 'guidance': []}}},
-                'startup': {'files': [{'path': 'role.md', 'orientation': 'role',
-                                       'delivery_hint': 'send_text', 'required': True}]}})
-            member = {'id': role, 'role': role, 'runtime': 'codex', 'model': profile['model'],
-                      'effort': profile['effort'], 'profile': 'default', 'cwd': str(cwd),
-                      'agent_ref': 'local:' + directory, 'codex_permissions': {
-                          'sandbox': 'workspace-write' if role in ('master', 'build') else 'read-only',
-                          'approval': 'on-request'}}
-            if self.unattended:
-                member['codex_permissions'] = team_policy.permissions(role)
-                files[directory + '/role.md'] = team_policy.guidance(role)
+        for role,profile in sorted(profiles.items()):
+            member = team_seats.member(name,role,profile,cwd,instructions[role],self.unattended,files)
             pods.setdefault(PODS[role], []).append(member)
         files['rig.yaml'] = json.dumps({'version': '0.2', 'name': name, 'pods': [
             {'id': pod, 'label': pod, 'members': members, 'edges': []}
@@ -125,6 +103,7 @@ class Rig:
                 for role in sorted(roles - {'master', 'lead'})]})
         with self._lock(name) as path:
             if (path/'owner.json').exists():
+                require(self._state(name).get('agy',{})==agy,'AGY 프로필 변경 · 기존 좌석 유지')
                 require(self._state(name).get('requested_version')==pin,'팀 런타임 지정 변경')
                 require(bool(self._state(name).get('unattended')) == self.unattended,
                         '기존 팀의 승인 정책을 변경할 수 없습니다')
@@ -138,7 +117,7 @@ class Rig:
                     dest.write_text(content)
             if not (path / 'owner.json').exists():
                 write_json(path / 'owner.json', dict(operation=str(uuid.uuid4()), cwd=str(cwd),
-                                                     roles=sorted(roles), requested_version=pin, launched=[], unattended=self.unattended))
+                                                     roles=sorted(roles), agy=agy, requested_version=pin, launched=[], unattended=self.unattended))
         return path / 'rig.yaml'
 
     def _state(self, name):
@@ -162,9 +141,11 @@ class Rig:
             row = matches[0]
             virgin = (row['canonicalSessionName'] is None and row['sessionStatus'] is None
                       and role not in state['launched'] and not row.get('intentionallyStopped'))
+            managed = role in state.get('agy',{})
+            cwd = str(self._dir(name)/('agy-'+role)) if managed else state['cwd']
             require((virgin or row['canonicalSessionName'] == self.address(name, role)) and
-                    row['rigId'] == state['rigId'] and row['cwd'] == state['cwd'] and
-                    row['runtime'] == 'codex', '좌석 소유권 또는 경로 불일치')
+                    row['rigId'] == state['rigId'] and row['cwd'] == cwd and
+                    row['runtime'] == ('agy-managed' if managed else 'codex'), '좌석 소유권 또는 경로 불일치')
             by_role[role] = row
         return rigs[0], by_role
 
@@ -181,6 +162,10 @@ class Rig:
             if rig['lifecycleState'] == 'stopped' or leader.get('intentionallyStopped'):
                 return 'stopped'
             if leader['sessionStatus'] == 'running' and leader['startupStatus'] == 'ready':
+                if leader.get('runtime')=='agy-managed':
+                    import team_agy
+                    team_agy.verify(leader,state['agy'][leader['logicalId'].split('.')[-1]])
+                    return 'ready'
                 return 'ready' if leader['identityVerdict']['verdict'] == 'verified' else 'unsafe'
             return 'starting'
         except (localrig.Notice, OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError):
@@ -200,6 +185,13 @@ class Rig:
 
     def check_runtime(self, state):
         import runtime_compat
+        if state.get('agy'):
+            import team_agy
+            team_agy.check_preset()
+            for profile in state['agy'].values():
+                team_agy.binary(profile)
+            if set(state['agy'])==set(state['roles']):
+                return None
         pin = state.get('runtime_version') or state.get('requested_version')
         if self.unattended or pin or runtime_compat.managed():
             return runtime_compat.launch_version(pin)
@@ -280,8 +272,10 @@ class Rig:
                     and receipt.get('currentIntendedSetVerdict') == 'fully_restored',
                     '팀 대화 복원 미확인 · 시도 ' + state['restore_attempt'])
             _, current = self._inventory(name, state)
+            import team_agy
             require(all(r['sessionStatus']=='running' and r['startupStatus']=='ready'
-                        and (r.get('identityVerdict') or {}).get('verdict')=='verified'
+                        and (team_agy.verify(r,state['agy'][role]) if role in state.get('agy',{}) else
+                             (r.get('identityVerdict') or {}).get('verdict')=='verified')
                         for role,r in current.items() if role in state.get('intended',state['launched'])),
                     '복원 좌석 확인 필요')
             state['last_restore'] = state.pop('restore_attempt')
@@ -317,6 +311,10 @@ class Rig:
                     for q in localrig.queue()), '연결된 작업 보호')
         for role, row in rows.items():
             if row['sessionStatus'] == 'running':
+                if role in state.get('agy',{}):
+                    import team_agy
+                    team_agy.verify(row,state['agy'][role],idle=True)
+                    continue
                 require(recovery.session_plan(row) == 'stop', '사용 중인 좌석 보호')
                 pid = row['identityVerdict']['evidence']['observedPid']
                 check_children(pid)

@@ -26,7 +26,7 @@ def task_detail(task, history, labels):
         f"요청 {task['request']}",
         f"완료 기준 {task.get('criteria') or '계획 대기'}",
     ]
-    for name in ('route','scope','escalation','cwd','contract','contract_added','approval','delivery','subject','review','progress','suggestion','unattended', 'phase', 'advice', 'instructions', 'build', 'evidence', 'recommendation', 'checks', 'resources', 'after', 'profiles', 'result', 'feedback',
+    for name in ('operations','ops_results','ops_digest','client','master_advisors','master_advice','advisors','route','scope','escalation','cwd','contract','contract_added','approval','delivery','subject','review','progress','suggestion','unattended', 'phase', 'advice', 'instructions', 'build', 'evidence', 'recommendation', 'checks', 'resources', 'after', 'profiles', 'result', 'feedback',
                  'reason', 'report', 'error'):
         if task.get(name):
             fields.append(f'{name}\n{_json(task[name])}')
@@ -77,7 +77,7 @@ def _configure(ui, win, root, project, task):
     else:
         raise ValueError('지원하지 않는 범위')
     import team_advisors
-    roles = team_profiles.ROLES + (team_advisors.ROLES if scope in ('project','task') else ())
+    roles = (('master',) if scope=='template' else ()) + team_profiles.ROLES + (team_advisors.ROLES if scope in ('project','task') else ())
     role = _input(ui, win, '역할 ' + ' / '.join(roles))
     if not role:
         return ''
@@ -86,19 +86,47 @@ def _configure(ui, win, root, project, task):
         return ''
     value = None
     if mode == 'manual':
-        raw = _input(ui, win, '프로필 JSON {"runtime":"codex","model":"...","effort":"high"}')
+        raw = _input(ui, win, '관리 좌석은 agy 입력 또는 프로필 JSON')
         if not raw:
             return ''
-        value = json.loads(raw)
+        if raw=='agy' and role in (*team_profiles.ROLES,'master'):
+            model = _input(ui,win,'AGY 모델 ID (예: gemini-4-neon-medium)')
+            if not model:
+                return ''
+            value = dict(runtime='agy-managed',model=model,effort=model.rsplit('-',1)[-1],runtime_version='1.6.0')
+        else:
+            value = json.loads(raw)
     elif mode != 'clear':
         raise ValueError('manual 또는 clear를 선택하세요')
     body = f'{scope} {target}\n{role} · {mode}\n' + (_json(value) if value else '')
+    if mode=='manual' and not isinstance(value,dict):
+        raise ValueError('프로필 JSON 객체가 필요합니다')
+    if role not in roles:
+        raise ValueError('역할 범위 확인 필요')
+    if role in (*team_profiles.ROLES,'master') and value and value.get('runtime')!='codex':
+        import team_agy
+        team_agy.validate(team_profiles._validate_profile(value))
+        team_agy.binary(value)
+        body+='\n전용 agy-managed 실행기를 로컬 OpenRig에 등록합니다.'
+        body+='\nAGY로 요청, 작업 증거 및 역할에 필요한 파일·변경 내용을 보냅니다. 기존 좌석은 유지합니다.'
+        if role=='build':
+            body+='\nBuild는 독립 작업 폴더에서 여러 소스 파일을 수정하거나 새로 만듭니다.'
+        if role=='qa':
+            body+='\nQA는 격리된 복사본에서 지원하는 테스트와 빌드를 실행합니다.'
+        if role in ('master','review'):
+            body+='\n변경 내용은 지원 파일에 한해 최대 512KiB까지 검토합니다.'
+        if role=='master':
+            body+='\nGit 검토와 완료 문서 복구에 필요한 증거를 확인합니다. Git 실행은 별도 승인 범위에 따릅니다.'
+            body+='\n새 Master 생성 시에만 적용합니다.'
     if role in team_advisors.ROLES and value:
         if role not in roles or not value.get('runtime_version'):
             raise ValueError('프로젝트 또는 작업별 버전 고정 필요')
         team_advisors.validate(team_profiles._validate_profile(value))
         body+='\n이 범위의 무인 작업 요청 원문이 선택한 외부 모델로 전달됩니다. 독립 검증은 유지됩니다.'
     if ui.ask(win, '향후 배정 설정을 변경할까요?', body,mode='conversation'):
+        if value and value.get('runtime')=='agy-managed':
+            import team_agy
+            team_agy.install()
         team_profiles.configure(root, scope, target, role, mode, value)
         return '실행 프로필 설정 저장됨'
     return ''
@@ -116,13 +144,17 @@ def _statistics(ui, win, root, task):
     project, category, risk = (task[key] for key in ('project', 'category', 'risk'))
     checks = task.get('checks', [])
     args = (root, project, category, risk, role, checks)
+    if role=='team':
+        comparison = team_profiles.compare_teams(root,task)
+        ui.ask(win,'최근 90일 팀 비교 · 자동 변경 없음',
+               f'{project}\n{category} / {risk}\n필수 검사 {_json(checks)}\n'
+               f'버전 미확인 {comparison["unversioned"]}건\n'+_json(comparison['teams']),mode='detail')
+        return ''
     stats = team_profiles.report(*args, base)
     ui.ask(win, '최근 90일 성과 · 검증 결과',
            f'{project}\n{category} / {risk} / {role}\n'
            f'필수 검사 {_json(checks)}\n기준 프로필\n{_json(base)}\n{_json(stats)}',
            mode='detail')
-    if role == 'team':
-        return ''
     if not ui.ask(win, '후보 프로필 비교', '현재 작업의 기준과 동일 검사 범위에서 비교합니다.'):
         return ''
     raw = _input(ui, win, '후보 JSON (model_version / runtime_version 포함)')
@@ -180,7 +212,7 @@ def ask_scope(ui,win,project,body,action,waiting=''):
 
 
 def needs_reply(task):
-    return (task['state'] in ('git_proposed','git_review','recommendation')
+    return (task['state'] in ('tool_review','intake','git_proposed','git_review','recommendation')
             or team_delivery.resumable(task) or bool(team_delivery.retry_action(task)))
 
 
@@ -188,7 +220,29 @@ def respond(ui,win,ledger,task,*,retry=False):
     import localrig
     localrig.local_only()
     context = task['id']+' · '+task['request']+'\n'
-    if task['state']=='recommendation':
+    if task.get('client'):
+        context = '['+task['client']+'] '+context
+    if task['state']=='tool_review':
+        import team_tools
+        answer = ui.ask(win,'이 작업에만 다음 범위를 승인할까요?',
+                        context+task['project']+'\n'+team_tools.describe(task['operations']),mode='conversation')
+        if answer is True:
+            if team_tools.parse(task['project'],task['request'])!=task['operations']:
+                raise ValueError('승인 전 원본 변경 · 재접수 필요')
+            ledger.save(task,'tools_approved',state='inbox',ops_approved=True,declined=False)
+            return '추가 작업 승인 완료'
+        if answer is False:
+            ledger.save(task,'tools_rejected',state='cancelled')
+            return '추가 작업을 거절했습니다'
+    elif task['state']=='intake':
+        answer = ui.ask(win,'이 요청을 무인 Master에 배정할까요?',context+task['project'],mode='conversation')
+        if answer is True:
+            ledger.save(task,'intake_approved',state='inbox',declined=False)
+            return '승인한 요청 등록 완료'
+        if answer is False:
+            ledger.save(task,'intake_rejected',state='cancelled')
+            return '접수를 거절했습니다'
+    elif task['state']=='recommendation':
         answer = ui.ask(win,'이 팀 구성으로 배정할까요?',context+task['project']+'\n'+
                         task['recommendation']+'\n'+_json(task['profiles']),mode='conversation')
         if answer is True:
@@ -230,6 +284,20 @@ def pending_dialog(ui,win,ledger=None):
         if key not in seen and not task.get('declined') and needs_reply(task):
             seen.add(key)
             return respond(ui,win,ledger,task)
+
+
+def project_chat(ui,win,ledger):
+    import team_runtime
+    team_runtime.ensure_local()
+    session = getattr(win,'_pj_session',None) or uuid.uuid4().hex
+    win._pj_session = session
+    prompt = '/pj'
+    while prompt:
+        answer = team_runtime.dispatch(ledger,'dashboard',session,uuid.uuid4().hex,prompt)
+        if answer and answer.startswith('접수 · '):
+            return
+        prompt = ui.conversation(win,'번호 또는 작업 요청을 입력하세요',answer or '예) 로그인 오류 수정해줘 · 명시적 접수는 /pj request 작업 내용',
+                                 project_input=True)
 
 
 def panel(ui, win, project):
@@ -281,7 +349,7 @@ def panel(ui, win, project):
             ui.put(win,h-3,1,'↑↓ 선택  Enter '+enter+'  D 상세  N 접수  C 취소',1)
             retry = team_delivery.retry_action(task) if task else None
             hint = 'G Git 재검토  ' if retry else ''
-            ui.put(win, h-2, 1, hint+'P 실행 프로필  S 성과·추천  R 새로고침  Esc 뒤로', 1)
+            ui.put(win, h-2, 1, hint+'J /pj  P 실행 프로필  S 성과·추천  R 새로고침  Esc 뒤로', 1)
             win.refresh()
             win.timeout(3000)
             try:
@@ -315,6 +383,8 @@ def panel(ui, win, project):
                     if ui.ask(win, '이 작업을 취소할까요?', f"{task['id']}\n{task['request']}",mode='conversation'):
                         ledger.cancel(task['id'])
                         message = '취소 요청 저장됨 · 처리 상태를 확인하세요'
+                elif key in ('j','J'):
+                    project_chat(ui,win,ledger)
                 elif key in ('p', 'P'):
                     localrig.local_only()
                     message = _configure(ui, win, ledger.home, project, task)

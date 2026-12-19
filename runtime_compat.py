@@ -139,6 +139,12 @@ def observed_team(name, requested):
     observed = {}
     for row in rows:
         role = row['logicalId'].split('.')[-1]
+        if requested[role]['runtime']=='agy-managed':
+            import team_agy
+            profile = requested[role]
+            team_agy.verify(row,profile)
+            observed[role] = {k:profile[k] for k in ('runtime','runtime_version','model','effort')}
+            continue
         version = fleet_codex.actual(row)
         if version in ('미확인','확인 필요','중지'):
             return None
@@ -211,7 +217,7 @@ def lines(data=None):
     data = data or inventory()
     state = versions.status(versions.ROOT)
     labels = {'codex':'Codex CLI','agy':'AGY','claude':'Claude Code'}
-    rows = [f'{labels[name]}  {value}'+(' · 보조 자문 전용 · 인증 별도' if name!='codex' else '')
+    rows = [f'{labels[name]}  {value}'+(' · 접수·보조 검토 · 인증 별도' if name!='codex' else '')
             for name,value in data.items()]
     cached = cached_candidate()
     if cached and cached not in state['staged']:

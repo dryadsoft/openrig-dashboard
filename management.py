@@ -54,7 +54,7 @@ def header(data):
             '데몬  전용 경로 사용 중' if pinned else '데몬  전용 경로 미적용 · 재시작 필요']
 
 
-SECTIONS = {'codex':'Codex', 'codex_versions':'Codex 버전', 'codex_seats':'좌석 적용',
+SECTIONS = {'master_pj':'Master $pj', 'codex':'Codex', 'codex_versions':'Codex 버전', 'codex_seats':'좌석 적용',
             'agy_versions':'AGY 버전 관리', 'updates':'업데이트 관리', 'people':'세션 및 보류 관리', 'more':'고급 설정'}
 
 
@@ -74,7 +74,7 @@ def update_status(data, report):
 
 
 def parent_menu(section):
-    if section in ('codex_versions', 'codex_seats'):
+    if section in ('codex_versions', 'codex_seats', 'master_pj'):
         return 'codex', section
     if section in ('codex', 'agy_versions'):
         return 'updates', section
@@ -90,6 +90,8 @@ def section_title(section):
 
 
 def menu(data, report, held, section='', follow=''):
+    if section == 'master_pj':
+        return [('pj_status','연결 상태 확인'),('pj_repair','연결 복구'),('back','돌아가기')]
     if section == 'agy_versions':
         return [('agy_status','설치·배포 버전 확인'), ('agy_update','AGY 업데이트'),
                 ('agy_rollback','AGY 이전 버전 복원'), ('back','돌아가기')]
@@ -113,6 +115,7 @@ def menu(data, report, held, section='', follow=''):
             labels = [('codex_versions', '버전 관리')]
             if seats:
                 labels.append(('codex_seats', '좌석 적용 및 복구'))
+            labels.append(('master_pj','Master $pj'))
         elif section == 'codex_seats':
             labels = seats or [('refresh', '적용할 좌석 없음 · 새로고침')]
         else:

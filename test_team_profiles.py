@@ -105,6 +105,18 @@ class TestProfiles(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.result('0', serious_defect=False)
 
+    def test_team_comparison_does_not_mix_versions_or_roles(self):
+        team = {role:self.versioned for role in policy.ROLES}
+        other = dict(team,build=dict(self.versioned,runtime='agy-managed',model_version='m2'))
+        for key,profile in [('base',team),('other',other),('unknown',None)]:
+            self.result(key,role='team',requested=team,observed=profile)
+        self.result('solo')
+        task = dict(id='base',project=self.project,category='logic',risk='high',checks=['unit'])
+        result = policy.compare_teams(self.root,task)
+        self.assertEqual(result['unversioned'],1)
+        self.assertEqual(sorted(row['samples'] for row in result['teams']),[1,1])
+        self.assertIn('추천 보류',[row['status'] for row in result['teams']])
+
     def test_separate_review_and_build_evidence(self):
         self.result('same', role='review')
         self.assertEqual(self.report()['total'], 0)

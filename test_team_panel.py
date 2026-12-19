@@ -113,6 +113,18 @@ class PanelTests(unittest.TestCase):
         self.run_panel(['p', '\x1b'])
         self.assertEqual(team_profiles.settings(self.ledger.home), [])
 
+    def test_accepted_agy_profile_only_installs_after_conversation(self):
+        with patch('team_agy.install') as install,patch('team_agy.binary'):
+            for reply in [False,True]:
+                self.ui.read_line.side_effect=['project','lead','manual','agy','gemini-4-neon-medium']
+                self.ui.ask.return_value=reply
+                self.run_panel(['p','\x1b'])
+                self.assertEqual(install.call_count,int(reply))
+                self.assertEqual(self.ui.ask.call_args.kwargs['mode'],'conversation')
+            choice, = team_profiles.settings(self.ledger.home)
+            self.assertEqual(choice['value']['runtime'],'agy-managed')
+            self.assertEqual(choice['value']['effort'],'medium')
+
     def test_ineligible_recommendation_cannot_apply(self):
         task = dict(id='a', state='evaluation', project='/project', request='check',
                     category='logic', risk='low', checks=['review', 'qa'],

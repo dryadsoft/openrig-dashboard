@@ -66,6 +66,12 @@ def dispatch(entry, args, module_name):
     if module_name == '__main__' and args == ['--plugin-root']:
         print(root)
         return 0
+    if module_name=='__main__' and entry=='openrig-pj.py' and args==['hook']:
+        sys.path.insert(0,str(root))
+        return importlib.import_module('team_pj').run_hook()
+    if module_name=='__main__' and entry=='openrig-client.py' and args in (['agy'],['claude']):
+        sys.path.insert(0,str(root))
+        return importlib.import_module('team_runtime').native_hook(args[0])
     target = {'manager.py':'mac_idle', 'recover':'mac_recovery',
               'idle.py':'linux_idle', 'idle-bridge':'linux_idle'}[entry]
     require(sys.platform.startswith('linux' if target == 'linux_idle' else 'darwin'),

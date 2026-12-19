@@ -14,7 +14,9 @@ import sqlite3
 
 POLICY_VERSION = 1
 ROLES = ('lead', 'build', 'review', 'qa')
-ALL_ROLES = ('master', *ROLES, 'research', 'architect')
+STAGE_ADVISORS = {'plan':'master-plan','job':'lead-plan','build':'build-plan',
+                  'review':'review-plan','qa':'qa-plan'}
+ALL_ROLES = ('master', *ROLES, 'research', 'architect', *STAGE_ADVISORS.values())
 SCOPES = ('template', 'project', 'task', 'seat')
 EFFORTS = ('low', 'medium', 'high', 'xhigh')
 OUTCOMES = ('first_pass', 'final_pass', 'rework', 'omission', 'regression',
@@ -143,8 +145,20 @@ def configure(root, scope, target, role, mode, value=None):
         raise ValueError('required settings are project scoped')
     if role == 'master' and mode == 'auto':
         raise ValueError('Master requires manual selection')
+    if role in STAGE_ADVISORS.values() and (scope not in ('project','task') or mode not in ('manual','clear')):
+        raise ValueError('단계별 검토는 프로젝트 또는 작업별 수동 설정만 지원합니다')
     if mode in ('manual', 'required'):
         value = _validate_profile(value)
+        if value['runtime']=='agy-managed':
+            import team_agy
+            if mode!='manual' or role not in ('master',*ROLES) or (role=='master' and scope!='template'):
+                raise ValueError('AGY 관리 좌석은 수동 고정만 지원합니다. Master는 template 범위입니다')
+            team_agy.validate(value)
+        if role in STAGE_ADVISORS.values():
+            import team_advisors
+            team_advisors.validate(value)
+            if not value.get('runtime_version'):
+                raise ValueError('외부 런타임 버전 고정 필요')
     elif mode == 'auto':
         if not isinstance(value, dict) or not isinstance(value.get('candidates'), list):
             raise ValueError('auto requires baseline and allowlisted candidates')
@@ -394,6 +408,43 @@ def _report(db, project, category, risk, role, checks, profile):
                 feedback=[item['feedback'] for item in completed if item.get('feedback') is not None])
 
 
+def compare_teams(root,task):
+    """Group outcomes by measured team, never credit an individual for team evidence."""
+    args = (task['project'],task['category'],task['risk'],'team',task['checks'])
+    groups = {}
+    unknown = 0
+    baseline = None
+    with _database(root) as db:
+        rows = db.execute('SELECT task_id,completed,evidence FROM results WHERE project=? AND category=? '
+                          'AND risk=? AND role=? AND checks=?', (*args[:4],_checks(args[4])))
+        cutoff = _now()-timedelta(days=WINDOW_DAYS)
+        for row in rows:
+            if _date(row['completed']) < cutoff:
+                continue
+            actual = json.loads(row['evidence']).get('observed')
+            if not actual or not all(actual[r].get(v) for r in ROLES for v in VERSIONS):
+                unknown += 1
+                continue
+            groups[_dump(_identity(actual))] = actual
+            if row['task_id']==task['id']:
+                baseline = actual
+        entries = []
+        for profile in groups.values():
+            result = _report(db,*args,profile)
+            entry = dict(profile=profile,samples=result['samples'],observing=result['observing'],
+                         excluded=result['excluded'],outcomes=result['outcomes'],metrics=result['metrics'])
+            if not baseline:
+                entry['status'] = '기준 작업의 버전 근거 필요'
+            elif _identity(profile)==_identity(baseline):
+                entry['status'] = '선택한 작업의 팀'
+            else:
+                rec = _recommend(db,*args,baseline,[profile])[0]
+                entry['status'] = '추천 후보' if rec['eligible'] else '추천 보류'
+                entry['reasons'] = rec['reasons']
+            entries.append(entry)
+    return dict(unversioned=unknown,teams=entries)
+
+
 def report(root, project, category, risk, role, checks, profile):
     with _database(root) as db:
         return _report(db, project, category, risk, role, checks, profile)
@@ -421,6 +472,8 @@ def _recommend(db, project, category, risk, role, checks, baseline, candidates):
         reasons = []
         if n < EXCELLENT_SAMPLES or bn < MIN_SAMPLES:
             reasons.append('insufficient comparison samples')
+        if reference['excluded'] or reference['observing']:
+            reasons.append('baseline observation or evidence pending')
         if result['excluded'] or result['observing']:
             reasons.append('candidate observation or evidence pending')
         if any(result['outcomes'][key] for key in ('serious_defect', 'rollback')) or result['outcomes']['regression'] > 1:

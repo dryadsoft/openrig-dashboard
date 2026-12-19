@@ -340,6 +340,9 @@ class GuidedRecovery(unittest.TestCase):
         def keys(section):
             return dict(mg.menu(self.data,self.clean,'0건',section))
         self.assertEqual(list(keys('updates')), ['codex','rig','compat','back'])
+        self.assertIn('master_pj', keys('codex'))
+        self.assertEqual(list(keys('master_pj')), ['pj_status','pj_repair','back'])
+        self.assertEqual(mg.section_title('master_pj'),'업데이트 관리 / Codex / Master $pj')
         self.assertIn('refresh', keys('codex_versions'))
         self.assertTrue({'sessions','blocked'} <= keys('people').keys())
         self.assertTrue({'continuity','recover'} <= keys('more').keys())

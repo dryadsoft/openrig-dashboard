@@ -30,7 +30,8 @@ def eligible(row, boot):
     if (not before_boot(row, boot) or row.get('intentionallyStopped') is not False
             or row.get('needsAttention') is not False or row.get('heldReason')
             or row.get('terminalActive') or row.get('arbitratedNeedsInput')
-            or row.get('runtime') != 'codex' or row.get('resumeType') != 'codex_id'
+            or (row.get('runtime'),row.get('resumeType')) not in
+               (('codex','codex_id'),('agy-managed','community:agy-managed'))
             or row.get('restorePolicy') != 'resume_if_possible' or not row.get('resumeToken')):
         return False
     if row['sessionStatus'] != 'detached':
@@ -54,9 +55,15 @@ def resume(rig, name, role, row, boot, journal, save):
     if row.get('intentionallyStopped'):
         print(seat, '수동 중지 유지')
         return
+    agy = row.get('runtime')=='agy-managed'
+    if agy:
+        import team_agy
+        profile = rig._state(name)['agy'][role]
     if row['sessionStatus']=='running':
+        if agy:
+            team_agy.verify(row,profile)
         tm.require(row['startupStatus']=='ready' and
-                   (row.get('identityVerdict') or {}).get('verdict')=='verified', '좌석 준비 대기')
+                   (agy or (row.get('identityVerdict') or {}).get('verdict')=='verified'), '좌석 준비 대기')
         if key in journal:
             tm.require(row.get('resumeToken')==journal[key] and row.get('restoreOutcome')=='resumed',
                        '복원된 대화 확인 필요')
@@ -72,8 +79,12 @@ def resume(rig, name, role, row, boot, journal, save):
                and effects.get('mode')=='unchanged' and effects.get('affected')==[],
                '단일 좌석 복원 계획 확인 필요')
     state = rig._state(name)
-    runtime_compat.launch_version(state.get('requested_version') if name==tm.MASTER
-                                  else state.get('runtime_version'))
+    if agy:
+        team_agy.check_preset()
+        team_agy.binary(profile)
+    else:
+        runtime_compat.launch_version(state.get('requested_version') if name==tm.MASTER
+                                      else state.get('runtime_version'))
     current = rig._inventory(name,state)[1][role]
     tm.require(eligible(current,boot) and all(current[k]==row[k] for k in
                ('nodeId','rigId','resumeToken','sessionStartedAt','sessionStatus'))
@@ -85,8 +96,13 @@ def resume(rig, name, role, row, boot, journal, save):
     if row['sessionStatus']!='detached':
         args += ('--snapshot-id',sid)
     result = localrig.rig(*args)
-    tm.require(result.get('ok') and recovery.restored(row,rig._inventory(name,state)[1][role]),
-               '복원 결과 확인 필요')
+    restored = rig._inventory(name,state)[1][role]
+    if agy:
+        team_agy.verify(restored,profile)
+        tm.require(result.get('ok') and restored.get('restoreOutcome')=='resumed' and
+                   restored.get('resumeToken')==journal[key] and restored['nodeId']==key,'AGY 대화 복원 확인 필요')
+    else:
+        tm.require(result.get('ok') and recovery.restored(row,restored),'복원 결과 확인 필요')
     print(seat, '대화 복원 확인')
 
 
@@ -178,6 +194,9 @@ def run():
                 save()
                 print(key[1],recovery.restore_one(key,row,lambda:None))
         tm.require(localrig.rig('status')['kernel']['state']=='ready','Kernel 준비 대기')
+        import pj_link
+        if root==pj_link.ROOT:
+            pj_link.auto_connect()
         store = tm.Ledger(root)
         try:
             restore_tasks(store,rig,boot,data['launches'],save)

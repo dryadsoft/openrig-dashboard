@@ -20,6 +20,12 @@ class TeamRigTests(unittest.TestCase):
         self.guide = {role: 'Read LEARNED.md' for role in self.profiles}
         self.spec = self.rig.prepare(self.name, self.root, self.profiles, self.guide)
 
+    def test_existing_codex_serialization(self):
+        member = dict(id='lead',role='lead',runtime='codex',model='gpt-6.2-sol',effort='medium',
+                      profile='default',cwd=str(self.root),agent_ref='local:agents/lead',
+                      codex_permissions=dict(sandbox='read-only',approval='on-request'))
+        self.assertIn(json.dumps(member),self.spec.read_text())
+
     def test_existing_team_definition_is_immutable(self):
         self.assertEqual(self.spec, self.rig.prepare(self.name, self.root, self.profiles, self.guide))
         self.profiles['build']['model'] = 'other'

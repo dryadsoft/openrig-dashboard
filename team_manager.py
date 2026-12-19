@@ -15,6 +15,8 @@ import localrig
 import projects
 import team_profiles
 import team_advisors
+import team_tools
+import team_seats
 import team_policy
 import team_lessons
 import team_workspace
@@ -28,7 +30,7 @@ MASTER = 'team-master'
 MASTER_SEAT = 'orch-master@team-master'
 ACTIVE = {'contract_publish','expanding','doc_review','preparing', 'launching', 'dispatch', 'running', 'evaluation', 'approved',
           'reporting', 'closing', 'cancel_requested', 'interrupted'}
-LABEL = dict(contract_hold='문서 확인 필요',contract_publish='완료 문서 반영',git_proposed='Git 범위 확인',git_review='Git 승인 대기',git_running='Git 실행 확인',git_check='Git 결과 확인',
+LABEL = dict(tool_review='추가 작업 승인',intake='외부 접수 확인',contract_hold='문서 확인 필요',contract_publish='완료 문서 반영',git_proposed='Git 범위 확인',git_review='Git 승인 대기',git_running='Git 실행 확인',git_check='Git 결과 확인',
              doc_review='문서 검증',expanding='팀 승격',recommendation='추천 승인 대기', inbox='접수', planning='계획', waiting='자원 대기', preparing='팀 준비',
              launching='기동 확인', dispatch='인계', running='수행', evaluation='평가 대기',
              approved='보고 대기', reporting='보고 중', closing='종료 확인', archived='보관',
@@ -39,7 +41,7 @@ For direct requests run request PROJECT EVENT_ID with exact request on stdin (st
 Only registered project paths. Use list and show ID before acting. Process incoming planning requests
 with plan ID CATEGORY RISK CRITERIA [--recommend REASON] [--check NAME ...] [--resource NAME ...] [--after TASK].
 RISK must be low, normal or high. Use category ui for visual checks. If requested to recommend
-a team, pass --recommend with your rationale and tell the operator to approve with T then Y.
+a team, pass --recommend with your rationale and tell the operator to type 승인 or 거절 in the Dashboard conversation.
 Record all mandatory project checks and completion criteria. Use resources for mutually exclusive
 devices, ports and integration. Keep simple status questions local. Do not implement tasks yourself.
 For a team result run receive QUEUE_ID, inspect show ID and the actual revision, independent review,
@@ -149,7 +151,7 @@ class Ledger:
                 team_lessons.used(self.db,new['lesson_context'].get(role,[]))
         return new
 
-    def request(self, project, event, text, parent=None, *, approved=None):
+    def request(self, project, event, text, parent=None, *, approved=None, from_prompt=False, client='codex'):
         require(event.strip() and text.strip(), '요청 ID와 내용이 필요합니다')
         project = projects.resolve(project)
         require(project in projects.load()[1], 'P 메뉴에서 프로젝트를 먼저 등록하세요')
@@ -161,6 +163,22 @@ class Ledger:
             prior = self.get(key)
             require(all(prior[k] == v for k,v in fields.items()), '요청 ID 충돌')
             return prior
+        if parent and from_prompt:
+            # Keep the originating request as context, never inherit its approvals.
+            previous = self.get(parent)
+            fields['parent_context'] = dict(id=parent,request=previous['request'])
+        if client!='codex':
+            require(client in ('agy','claude','dashboard') and from_prompt and approved is None,'입력 경로 확인 필요')
+            fields.update(client=client)
+        if from_prompt:
+            require(approved is None,'Master 직접 요청은 Git 실행 승인을 포함하지 않습니다')
+            action = team_delivery.intent(text)
+            if action:
+                return self.save(dict(id=key,name='team-'+key,attempt=1,created=time.time(),**fields),
+                                 'request',state='git_proposed',route='git',suggestion=action,unattended=True)
+        if client!='codex':
+            return self.save(dict(id=key,name='team-'+key,attempt=1,created=time.time(),**fields),
+                             'request',state='intake',unattended=True)
         if approved:
             action = team_delivery.intent(text)
             require(action and approved==team_delivery.inspect_scope(project,action),'승인 후 대상 변경 · 다시 확인하세요')
@@ -180,8 +198,10 @@ class Ledger:
                                         seats={r:Rig(self.root/'rigs').address(task['name'],r)
                                                for r in ROLE_RULES})
         require(set(profiles)==set(ROLE_RULES), '팀 역할 확인 필요')
-        require(all(p['runtime']=='codex' and not p.get('account_ref') and not p.get('permissions')
-                    for p in profiles.values()), '실행 검증 전인 프로필입니다. 설정을 확인하세요')
+        if task.get('operations'):
+            require(task.get('ops_approved'),'추가 작업 승인 필요')
+            scope,escalation = None,'승인된 추가 작업 검증'
+        scope,escalation = team_seats.plan(task,profiles,required,scope,escalation)
         advisors = team_advisors.selected(self.home,task) if task.get('unattended') else {}
         if scope and scope['route']=='contract':
             require(not advisors,'지정 자문이 있는 작업은 완료 문서 직접 검토 필요')
@@ -225,6 +245,9 @@ class Ledger:
         t = self.get(key)
         require(t['state']=='evaluation' and reason.strip() and
                 digest==t['result']['digest'], '현재 제출 버전과 판정 사유 확인 필요')
+        if verdict=='approve' and t.get('operations'):
+            require(t.get('ops_digest')==digest and t.get('ops_attempt')==t['attempt'] and
+                    t.get('ops_approved'),'추가 검사 증거 누락')
         if verdict=='reject':
             return self.save(t, 'reject', state='dispatch', feedback=reason,
                              result=None, attempt=t['attempt']+1)
@@ -261,7 +284,7 @@ class Ledger:
                 os.kill(t['git_pid'],0)
             except ProcessLookupError:
                 return self.save(t,'git_uncertain',state='git_check',error='실행 중단 · HEAD와 원격 확인 필요')
-        require(t['state'] in ('inbox','planning','recommendation','waiting','running','evaluation',
+        require(t['state'] in ('tool_review','intake','inbox','planning','recommendation','waiting','running','evaluation',
                                'interrupted','contract_hold','git_review','git_check','git_proposed','doc_review'), '현재 단계 취소 불가')
         return self.save(t, 'cancel', state='cancel_requested' if t['state'] in ACTIVE and t['state']!='doc_review' else 'cancelled')
 
@@ -313,6 +336,9 @@ class Manager:
         self.rig.prepare(MASTER, self.store.home, {'master':profile}, {'master':MASTER_RULES})
         if preview:
             return self.rig.plan(MASTER)
+        if self.store.root==ROOT and getattr(self.rig,'unattended',False) and profile['runtime']=='codex':
+            import pj_link
+            pj_link.auto_connect(creating=True)
         self.rig.start(MASTER)
         require(self.rig.status(MASTER)=='ready', 'Master 준비 확인 필요')
         (self.store.root/'enabled').touch(mode=0o600)
@@ -326,11 +352,15 @@ class Manager:
             profile = dict(runtime='codex',model='gpt-6.3-astra',effort='high')
             if isinstance(self.rig,Rig):
                 spec = json.loads((self.rig.root/MASTER/'rig.yaml').read_text())
-                profile = spec['pods'][0]['members'][0]
+                profile = self.rig._state(name).get('agy',{}).get('master') or spec['pods'][0]['members'][0]
+                version = profile.get('runtime_version') or version
             profiles = {'master':profile}
         else:
             profiles = t['profiles']
-        signature = team_lessons.binding(version,profiles)
+        bindings = {**profiles,**t.get('master_advisors',{})}
+        if not master:
+            bindings.update(t.get('advisors',{}))
+        signature = team_lessons.binding(version,bindings)
         context = dict(t.get('lesson_context',{}))
         with self.store.db:
             for role in profiles:
@@ -345,21 +375,41 @@ class Manager:
     def advance(self, t):
         s, name, state = self.store, t['name'], t['state']
         unattended = getattr(self.rig,'unattended',False)
-        if state=='inbox' and 'lesson_context' not in t:
+        if state in ('intake','tool_review'):
+            return
+        if state=='inbox' and not unattended:
+            require(not team_tools.PREFIX.match(t['request'].strip()),'추가 작업은 무인 모드 필요')
+        if state=='inbox' and not unattended and 'lesson_context' not in t:
             t = self.lesson_snapshot(t,master=True)
         if state=='inbox' and t.get('routing'):
             require(unattended,'작업의 승인 정책이 다릅니다')
         if state=='inbox' and unattended:
             require(t['project'] in projects.load()[1],'프로젝트 등록 확인 필요')
             if 'routing' not in t:
+                ops = team_tools.parse(t['project'],t['request'])
+                if ops:
+                    if not t.get('ops_approved'):
+                        return s.save(t,'tool_review',state='tool_review',operations=ops,unattended=True)
+                    require(ops==t['operations'],'승인 후 작업 옵션 변경')
                 action = team_delivery.intent(t['request'])
+                require(not (ops and action),'Git 전달과 추가 작업은 별도 요청 필요')
                 spec = team_delivery.snapshot(t['project'],action) if action else None
                 contract = team_contract.candidate(t['project'],spec)
                 t = s.save(t,'routing',routing=1,delivery=spec,unattended=True,git_classifier=True,
-                           contract=contract)
+                           contract=contract,master_advisors={} if action else team_advisors.selected(s.home,t,master=True))
+            if 'lesson_context' not in t:
+                t = self.lesson_snapshot(t,master=True)
+            if t.get('master_advisors') and 'master_advice' not in t:
+                require(t['master_advisors']==team_advisors.selected(s.home,t,master=True),'보조 설정 변경 · 전송 중지')
+                t = s.save(t,'master_consult_start',master_advice=dict(status='unconfirmed'))
+                try:
+                    answer = team_advisors.consult(t['master_advisors']['master-plan'],'master-plan',t['request'])
+                except Exception as exc:
+                    answer = dict(status='unavailable',error=type(exc).__name__)
+                t = s.save(t,'master_consult_result',master_advice=answer)
             if t.get('git_consent'):
                 team_delivery.verify_consent(t)
-            enqueue(MASTER_SEAT,queue_id(t,'plan'),team_policy.plan_body(t),team_policy.TAG)
+            self.deliver(MASTER,'master',queue_id(t,'plan'),team_policy.plan_body(t))
             return s.save(t,'registered',state='planning',unattended=True)
         if state!='inbox':
             require(bool(t.get('unattended'))==unattended,'작업의 승인 정책이 다릅니다')
@@ -396,6 +446,8 @@ class Manager:
                             and team_routes.text(result['proof']),'Git 검토 근거 확인 필요')
                     return team_delivery.reviewed(s,t,subject=subject,reason=result['proof'],
                                                   proposals=master_note,git_checks=checks)
+                if t.get('operations'):
+                    require(result.get('route','team') not in ('git','answer'),'추가 작업은 독립 팀에서 검증해야 합니다')
                 if t.get('git_classifier') and result.get('route')=='git':
                     action = result.get('action')
                     require(action in ('all-commit','all-commit-push') and set(result)=={'route','action'}
@@ -460,6 +512,13 @@ class Manager:
                 cwd = team_contract.workspace(s,t,create=True)
             else:
                 cwd = team_workspace.prepare(s.root/'jobs', t['id'],Path(t['project']))
+            if t.get('operations') and not t.get('ops_prepared'):
+                require(t.get('ops_approved') and t['operations']==team_tools.parse(t['project'],t['request']),
+                        '승인 후 경로 또는 스킬 변경')
+                require(not t.get('ops_started'),'이전 파일 작업 결과 확인 필요')
+                t = s.save(t,'ops_start',ops_started=True)
+                team_tools.relocate(cwd,t['operations'])
+                t = s.save(t,'ops_prepared',ops_prepared=True)
             if t.get('route') in ('doc','solo'):
                 try:
                     team_routes.tracked(cwd,t['scope'])
@@ -532,6 +591,7 @@ class Manager:
                     completed=datetime.fromtimestamp(t['reported_at'],timezone.utc).isoformat(),
                     requested=t['profiles'],observed=t.get('observed'),first_pass=t['attempt']==1,final_pass=True,
                     rework=t['attempt']>1,required_checks_pass=True,independent_review=True,
+                    exclusion='외부 자문 포함' if t.get('master_advice') or t.get('advice') else None,
                     work_seconds=max(0,t['reported_at']-t['assigned_at']),
                     queue_seconds=max(0,t['assigned_at']-t['created']))
             elif not unattended:
@@ -547,16 +607,13 @@ class Manager:
             return done
 
     def verify_role(self,name,role):
-        rows = localrig.rig('ps','--nodes','--rig',name,'--full')
-        row, = [r for r in rows if r['canonicalSessionName']==self.rig.address(name,role)]
-        team_policy.verify_launch(row,role)
-        if isinstance(self.rig,Rig):
-            import fleet_codex
-            version = self.rig._state(name).get('runtime_version')
-            if version and fleet_codex.actual(row)!=version:
-                if role!='master':
-                    raise ValueError('실행 중인 Codex 버전 불일치 · '+role)
-                self.rig.reconcile_master(fleet_codex.actual(row))
+        return team_seats.verify(self.rig,name,role)
+
+    def deliver(self,name,role,key,payload):
+        seat = self.rig.address(name,role)
+        self.verify_role(name,role)
+        enqueue(seat,key,payload,team_policy.TAG)
+        team_seats.notify(self.rig,name,role,seat,key,payload)
 
     def exchange(self,t,phase,role):
         key = queue_id(t,phase)
@@ -568,8 +625,7 @@ class Manager:
                 require(self.available>0,'좌석 한도 대기')
                 self.available-=1
                 self.rig.start_member(name,role)
-            self.verify_role(name,role)
-            enqueue(seat,key,payload,team_policy.TAG)
+            self.deliver(name,role,key,payload)
             t=self.store.save(t,'route',sent=[*t.get('sent',[]),key])
             return t,None
         row=receipt(key)
@@ -638,6 +694,17 @@ class Manager:
                      assigned_at=t.get('assigned_at',time.time()))
         phase=t['phase']
         if phase=='checks':
+            if t.get('operations') and t.get('ops_attempt')!=t['attempt']:
+                require(t.get('ops_approved') and t.get('ops_prepared') and
+                        team_workspace.digest(cwd)==t['frozen'],'추가 검사 대상 변경')
+                require(t.get('ops_running')!=t['attempt'],'이전 검사 중단 · 중복 실행 보류')
+                t = s.save(t,'ops_check',ops_running=t['attempt'])
+                try:
+                    results = team_tools.execute(cwd,t['operations'])
+                    require(team_workspace.digest(cwd)==t['frozen'],'검사 도중 대상 변경')
+                except Exception as exc:
+                    return s.save(t,'ops_failed',state='interrupted',error='추가 검사 보류 · '+str(exc)[:160])
+                t = s.save(t,'ops_complete',ops_attempt=t['attempt'],ops_results=results,ops_digest=t['frozen'])
             responses={}
             proposals=dict(t.get('proposals',{}))
             for role in ('review','qa'):
@@ -707,6 +774,9 @@ class Manager:
             fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
             marker = self.store.root/'enabled'
             require(marker.is_file(),'먼저 bootstrap을 완료하세요')
+            if self.store.root==ROOT and getattr(self.rig,'unattended',False):
+                import pj_link
+                pj_link.auto_connect()
             while marker.is_file():
                 try:
                     import seat_updates

@@ -595,7 +595,7 @@ def read_line(win, title, *, require_text=False):
         win.timeout(250)
 
 
-def conversation(win, question, body):
+def conversation(win, question, body, *, project_input=False):
     """A fresh typed reply on the last page is the only affirmative input."""
     reply = ''
     page = 0
@@ -621,8 +621,10 @@ def conversation(win, question, body):
             put(win,0,1,f'Master Lead 대화  {page+1}/{last+1}',1,True)
             for i,line in enumerate(lines[page*size:(page+1)*size]):
                 put(win,2+i,2,line)
-            put(win,h-3,2,'나  › '+reply+'▏' if page==last else '→ 다음 페이지',1,True)
-            put(win,h-2,2,'승인 / 거절 + Enter · Esc 보류' if page==last else '← → 이동 · Esc 보류',4)
+            tail = clip(reply[::-1],w-12)[::-1] if project_input else reply
+            put(win,h-3,2,'나  › '+tail+'▏' if page==last else '→ 다음 페이지',1,True)
+            hint = 'Enter 입력 · Esc 종료' if project_input else '승인 / 거절 + Enter · Esc 보류'
+            put(win,h-2,2,hint if page==last else '← → 이동 · Esc 보류',4)
             win.refresh()
             key = win.get_wch()
             if key in ('\x1b','\x03'):
@@ -633,6 +635,10 @@ def conversation(win, question, body):
                     page = max(0,min(last,page+(1 if key==c.KEY_RIGHT else -1)))
             elif page==last:
                 if key in ('\n','\r',c.KEY_ENTER):
+                    if project_input:
+                        if reply.strip():
+                            return reply.strip()
+                        continue
                     answer = reply.strip().lower()
                     if answer in ('승인','approve','거절','reject'):
                         return answer in ('승인','approve')
@@ -641,7 +647,7 @@ def conversation(win, question, body):
                     reply = delete_input_character(reply)
                 elif key=='\x15':
                     reply = ''
-                elif isinstance(key,str) and key.isprintable() and len(reply)<12:
+                elif isinstance(key,str) and key.isprintable() and len(reply)<(2100 if project_input else 12):
                     reply = unicodedata.normalize('NFC',reply+key)
     finally:
         win.timeout(250)
@@ -1044,9 +1050,11 @@ def management_panel(win,dedicated=False):
             agy_menu = section=='agy_versions'
             header = (['AGY 좌석  '+str(report.agy)+'개', '설치 경로  ~/.local/bin/agy',
                        '작업을 마친 뒤 AGY를 휴면 처리하세요.'] if agy_menu else mg.header(data)+report.summary)
-            compact = section in ('updates', 'codex')
+            compact = section in ('updates', 'codex', 'master_pj')
             if compact:
                 header = ['업데이트 대상을 선택하세요.' if section=='updates' else 'Codex  · '+mg.update_status(data, report)]
+            if section=='master_pj':
+                header = ['Master 전용 프로젝트 선택 · $pj']
             for i,line in enumerate(header):
                 warning = (i==2 and not data[3] and not agy_menu) or (i==3 and (report.pending or report.unknown))
                 put(win,1+i,1,line,4 if warning else 2 if i==3 else 0,i in (0,3,4))
@@ -1152,6 +1160,16 @@ def management_panel(win,dedicated=False):
                     if not hook: raise Notice('로컬 어댑터를 확인하세요.')
                     progress('실행 중인 에이전트 연결 중')
                     result=policy.run(str(hook),'show').splitlines()
+                elif action in ('pj_status','pj_repair'):
+                    import pj_link
+                    selected=action
+                    policy.local_only()
+                    if action=='pj_status':
+                        result=pj_link.inspect_link()
+                    elif conversation(win,'Master의 $pj 연결을 복구할까요?',
+                                      '관리 중인 스킬과 실행 파일을 동기화하고 누락된 훅을 연결합니다. '
+                                      '사용자 파일과 실행 중인 좌석을 유지합니다.'):
+                        result=pj_link.inspect_link(write=True,repair=True)
                 elif action=='compat':
                     selected=action
                     import runtime_compat
@@ -1181,7 +1199,7 @@ def management_panel(win,dedicated=False):
                 reason=str(exc) if isinstance(exc,(Notice,RuntimeError,ValueError)) else type(exc).__name__
                 label='데몬 재시작 보류' if action=='restart' and isinstance(exc,Notice) else '처리 결과 확인 필요'
                 result=[label,reason[:240]]
-                if section in ('agy_versions','updates','codex_versions','codex_seats'):
+                if section in ('agy_versions','updates','codex_versions','codex_seats','master_pj'):
                     selected=action
                 elif '작업 보류' in reason or '보류된 작업' in reason:
                     follow='blocked'
@@ -1210,13 +1228,22 @@ def main(win):
     for i,fg in enumerate([c.COLOR_CYAN,c.COLOR_GREEN,c.COLOR_WHITE,c.COLOR_YELLOW,c.COLOR_BLACK],1):
         c.init_pair(i,fg,c.COLOR_CYAN if i==5 else -1)
     win.timeout(250)
+    pj_notice=''
+    if __name__=='__main__' and os.getenv('OPENRIG_DASHBOARD_SMOKE')!='1':
+        import pj_link
+        state=pj_link.auto_connect()
+        if pj_link.TRUST in state:
+            pj_notice=pj_link.TRUST
+        elif state[0]=='Master $pj 연결 보류':
+            pj_notice='Master $pj 연결 보류 · M → 업데이트 관리 → Codex → Master $pj'
+
     if __name__=='__main__' and sys.argv[1:]==['manage']:
         management_panel(win, dedicated=True)
         return
     idx=pos=0
     queue_mode=False
     data=None
-    msg=''
+    msg=pj_notice
     try:
         project,_=projects.load()
     except Notice as exc:
