@@ -100,7 +100,8 @@ def receipt(queue_id):
 
 
 def queue_id(task, kind):
-    return 'qitem-%s-%s-%s' % (task['id'], task['attempt'], kind)
+    extra = team_policy.retry_suffix(task,kind)
+    return 'qitem-%s-%s%s-%s' % (task['id'], task['attempt'], extra, kind)
 
 
 class Ledger:
@@ -141,7 +142,7 @@ class Ledger:
             new.pop('chat_decision',None)
         new.update(version=version+1, updated=time.time(), error=changes.get('error',''))
         with self.db:
-            if action in ('chat_approved','chat_rejected'):
+            if action in ('chat_approved','chat_rejected','qa_resume'):
                 result = self.db.execute('INSERT OR IGNORE INTO chat_replies VALUES (?)',(changes['chat_turn'],))
                 require(result.rowcount,'이미 처리한 응답입니다')
             if version:
@@ -297,9 +298,11 @@ class Ledger:
                     t.get('ops_approved'),'추가 검사 증거 누락')
         if verdict=='reject':
             return self.save(t, 'reject', state='dispatch', feedback=reason,
-                             result=None, attempt=t['attempt']+1)
+                             result=None, qa_retry=None, qa_after=None, attempt=t['attempt']+1)
         require(verdict=='approve' and team_workspace.digest(self.cwd(t))==digest,
                 '제출 이후 변경됨 · 재검증 필요')
+        if t.get('qa_retry'):
+            require(t['qa_retry']['before']==t.get('qa_after')==digest,'재검증 전후 기록 확인 필요')
         checks = t['result']['checks']
         for name in set(t['checks']) | set(checks):
             check = checks.get(name, {})
@@ -426,6 +429,24 @@ class Manager:
             import team_chat
             require(unattended and t['project'] in projects.load()[1],'등록 경로 또는 무인 서비스 확인 필요')
             return team_chat.apply(s,t)
+        if unattended and state=='interrupted' and t.get('qa_resume'):
+            require(self.rig.status(name)=='ready','기존 팀 확인 필요')
+            return self.retry_qa(t,t['qa_hold'],malformed=t.get('qa_format',False))
+        # Only an authenticated evidence-only rejection can reopen a legacy interrupted team.
+        if (unattended and state=='interrupted' and t.get('unattended') and t.get('route')=='team'
+                and t.get('phase')=='verdict' and t.get('attempt')==3 and not t.get('qa_retry')
+                and t.get('error')=='3회 반려 · 자동 재시도 중단'
+                and team_policy.qa_blocked(t.get('evidence',{}))):
+            require(self.rig.status(name)=='ready','기존 팀 확인 필요')
+            # Old interrupted rows overwrote the feedback used in all three signed-off queue bodies.
+            previous = [h['data']['feedback'] for h in s.history(t['id'])
+                        if h['action']=='reject' and h['data'].get('attempt')==t['attempt']]
+            require(len(previous)==1 and queue_id(t,'verdict') in t['sent'],'기존 차수 기록 확인 필요')
+            original = dict(t,feedback=previous[0])
+            _,verdict = self.exchange(original,'verdict','master')
+            require(verdict and verdict.get('verdict')=='reject' and verdict.get('reason')==t['feedback']
+                    and verdict.get('digest')==t['frozen'],'기존 반려 기록 확인 필요')
+            return self.retry_qa(t,verdict['reason'],original=original)
         if state in ('intake','tool_review'):
             return
         if state=='inbox' and not unattended:
@@ -646,8 +667,8 @@ class Manager:
                 team_profiles.record_result(s.home,task_id=t['id'],role='team',project=t['project'],
                     category=t['category'],risk=t['risk'],checks=t['checks'],
                     completed=datetime.fromtimestamp(t['reported_at'],timezone.utc).isoformat(),
-                    requested=t['profiles'],observed=t.get('observed'),first_pass=t['attempt']==1,final_pass=True,
-                    rework=t['attempt']>1,required_checks_pass=True,independent_review=True,
+                    requested=t['profiles'],observed=t.get('observed'),first_pass=t['attempt']==1 and not t.get('qa_retry'),final_pass=True,
+                    rework=t['attempt']>1 or bool(t.get('qa_retry')),required_checks_pass=True,independent_review=True,
                     exclusion='외부 자문 포함' if t.get('master_advice') or t.get('advice') else None,
                     work_seconds=max(0,t['reported_at']-t['assigned_at']),
                     queue_seconds=max(0,t['assigned_at']-t['created']))
@@ -725,6 +746,44 @@ class Manager:
             return s.save(t,'approve',state='approved',evidence=checks,result=result,reason=data['reason'])
         return s.save(t,'stopped',state='archived',evidence=checks,result=result,report=data['reason'])
 
+    def retry_qa(self,t,reason,*,malformed=False,original=None):
+        # Reconstruct the original review body without changing the ledger until all checks pass.
+        original = original or t
+        s = self.store
+        require(t['project'] in projects.load()[1] and t.get('route')=='team'
+                and (not t.get('qa_retry') or t.get('qa_resume')),'QA 재검증 대상 확인 필요')
+        cwd = s.cwd(t)
+        require(str(cwd)==t['cwd'] and team_workspace.digest(cwd)==t['frozen'],'재검증 대상 변경')
+        if t.get('operations'):
+            require(t.get('ops_approved') and t.get('ops_attempt')==t['attempt']
+                    and t.get('ops_digest')==t['frozen'],'추가 검사 재실행 금지')
+        verified = {}
+        for role in ('review','qa'):
+            key = queue_id(t,role)
+            require(key in t['sent'],'이전 검증 요청 확인 필요')
+            data = team_policy.response(receipt(key),key,t['members'][role],team_policy.work(original,role))
+            require(data and data.get('digest')==t['frozen'],'기존 검증 대상 불일치')
+            if role=='qa' and malformed:
+                continue
+            verified.update(team_policy.check_evidence(t,role,data))
+        if not malformed:
+            require(verified==t['evidence']==t['result']['checks'] and team_policy.qa_blocked(verified)
+                    and t['result']['digest']==t['frozen'],'반려된 검증 결과 불일치')
+        retry = dict(before=t['frozen'],review=verified['review'],reason=reason[:1200],
+                     round=(t.get('qa_retry') or {}).get('round',0)+1)
+        if (cwd/'package.json').is_file() and not (cwd/'node_modules').exists():
+            import team_checks
+            try:
+                deps = team_checks.dependencies(cwd)
+                if deps.is_dir() and deps.resolve()==deps:
+                    retry['read_only_dependencies'] = str(deps)
+            except (OSError,ValueError,localrig.Notice,team_workspace.WorkspaceError):
+                pass
+        proposals = {k:v for k,v in t.get('proposals',{}).items() if k!='qa'}
+        return s.save(t,'retry_qa',state='running',phase='checks',qa_retry=retry,qa_after=None,
+                      qa_resume=False,qa_hold=None,qa_format=False,evidence={},result=None,
+                      proposals=proposals,recommended={},feedback=original.get('feedback'))
+
     def coordinate(self,t):
         s=self.store
         require(self.rig.status(t['name'])=='ready','팀 상태 확인 필요')
@@ -748,7 +807,7 @@ class Manager:
                     answer = dict(status='unavailable',error=type(exc).__name__)
                 t=s.save(t,'consult_result',advice={**reserved,role:answer})
             t=s.save(t,'dispatch',state='running',phase='job',evidence={},sent=[],proposals={},recommended={},
-                     assigned_at=t.get('assigned_at',time.time()))
+                     assigned_at=t.get('assigned_at',time.time()),replan=t['attempt']>1)
         phase=t['phase']
         if phase=='checks':
             if t.get('operations') and t.get('ops_attempt')!=t['attempt']:
@@ -765,13 +824,28 @@ class Manager:
             responses={}
             proposals=dict(t.get('proposals',{}))
             for role in ('review','qa'):
+                if role=='qa' and t.get('qa_retry') and queue_id(t,role) not in t['sent']:
+                    require(responses.get('review')==t['qa_retry']['review']
+                            and team_workspace.digest(cwd)==t['qa_retry']['before']==t['frozen'],
+                            '재검증 전 리뷰 또는 코드 변경')
                 t,data=self.exchange(t,role,role)
                 if data:
-                    responses.update(team_policy.check_evidence(t,role,data))
+                    try:
+                        responses.update(team_policy.check_evidence(t,role,data))
+                    except team_policy.EvidenceFormatError as exc:
+                        if role!='qa' or 'review' not in responses:
+                            raise
+                        if t.get('qa_retry'):
+                            return s.save(t,'qa_hold',state='interrupted',qa_format=True,qa_hold=str(exc),
+                                          error='QA 재검증 형식 확인 필요 · '+str(exc))
+                        return self.retry_qa(t,str(exc),malformed=True)
                     proposals.update(team_lessons.proposal(role,data))
             if set(responses)==set(t['checks']):
-                require(team_workspace.digest(cwd)==t['frozen'],'검증 이후 변경됨')
-                s.save(t,'checks',phase='summary',evidence=responses,proposals=proposals)
+                after = team_workspace.digest(cwd)
+                require(after==t['frozen'],'검증 이후 변경됨')
+                if t.get('qa_retry'):
+                    require(responses['review']==t['qa_retry']['review'],'재검증 리뷰 변경')
+                s.save(t,'checks',phase='summary',evidence=responses,proposals=proposals,qa_after=after)
             return
         role={'job':'lead','build':'build','summary':'lead','verdict':'master'}[phase]
         t,data=self.exchange(t,phase,role)
@@ -792,8 +866,13 @@ class Manager:
                           recommended=team_lessons.recommendations(data,t.get('proposals',{})),
                           result=dict(summary=data['summary'],digest=t['frozen'],checks=t['evidence']))
         if data.get('verdict')=='reject':
+            require(data['digest']==t['frozen'] and data['reason'].strip(),'반려 근거 누락')
+            if team_policy.qa_blocked(t['evidence']):
+                if not t.get('qa_retry'):
+                    return self.retry_qa(t,data['reason'])
+                return s.save(t,'qa_hold',state='interrupted',qa_hold=data['reason'],
+                              error='QA 재검증 보류 · '+data['reason'][:160])
             if t['attempt']>=3:
-                require(data['digest']==t['frozen'] and data['reason'].strip(),'반려 근거 누락')
                 return s.save(t,'reject',state='interrupted',feedback=data['reason'],
                               error='3회 반려 · 자동 재시도 중단')
         return s.decide(t['id'],data['digest'],data['verdict'],data['reason'],

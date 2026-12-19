@@ -281,3 +281,164 @@ class ManagerTests(unittest.TestCase):
         self.assertIn('Test negative input',body)
         self.assertNotIn('Inspect the diff',body)
         self.assertNotIn('Check the exact file',body)
+
+
+class VerificationRecovery(unittest.TestCase):
+    setUp = ManagerTests.setUp
+    restart = ManagerTests.restart
+
+    def current(self):
+        return self.store.get(self.key)
+
+    def finish(self,role,**data):
+        key = tm.queue_id(self.current(),role)
+        row = self.jobs[key]
+        row.update(qitemId=key,tags=[tm.team_policy.TAG],state='done',
+                   closingTransition=dict(actorSession=row['destinationSession']),
+                   closureReason='no-follow-on',resolution=tm.encode(data))
+
+    def start_checks(self,attempt=1):
+        self.rig.unattended = True
+        self.rig.version = '1.0.0'
+        self.rig.address = lambda name,role: tm.MASTER_SEAT if role=='master' else role+'@'+name
+        self.rig.start_member = lambda name,role: None
+        self.manager.verify_role = lambda name,role: None
+        event = 'pj-'+tm.hashlib.sha256(b'a').hexdigest()+'-turn'
+        self.key = self.store.request(str(self.project),event,'개발 진행해',from_prompt=True)['id']
+        tick = self.manager.tick
+        tick()
+        self.finish('plan',route='team',category='logic',risk='normal',criteria='test',checks=['unit'],resources=[])
+        tick()
+        if attempt==3:
+            self.store.save(self.current(),'reject',attempt=3,feedback='previous reason')
+        tick()
+        self.finish('job',instructions='one file')
+        tick()
+        tick()
+        self.finish('build',summary='changed')
+        tick()
+        tick()
+        self.digest = self.current()['frozen']
+
+    def checks(self,review='PASS',qa='BLOCKED',malformed=False):
+        item = dict(status=qa,proof='test')
+        checks = dict(unit=item)
+        if malformed:
+            checks.update(qa=item,review=item)
+        self.finish('review',status=review,proof='independent',digest=self.digest)
+        self.finish('qa',digest=self.digest,checks=checks,**item)
+        self.manager.tick()
+
+    def judge(self,approve=False):
+        tick = self.manager.tick
+        tick()
+        self.finish('summary',summary='results')
+        tick()
+        tick()
+        self.finish('verdict',verdict='approve' if approve else 'reject',digest=self.digest,reason='findings')
+
+    def test_third_rejection_reopens_only_qa_then_rechecks_approval(self):
+        self.start_checks(3)
+        self.checks()
+        self.judge()
+        task = self.store.save(self.current(),'reject',state='interrupted',feedback='findings',
+                               error='3회 반려 · 자동 재시도 중단')
+        original = set(self.jobs)
+        self.manager.tick()
+        self.assertEqual(self.current()['state'],'running',self.current()['error'])
+        self.restart()
+        self.manager.verify_role = lambda name,role: None
+        tick = self.manager.tick
+        tick()
+        request = self.current()
+        self.assertEqual(request['cwd'],task['cwd'])
+        self.assertEqual(request['attempt'],3)
+        self.assertEqual(set(self.jobs)-original,{tm.queue_id(request,'qa')})
+        extra = json.loads(self.jobs[tm.queue_id(request,'qa')]['body'])['qa_retry']
+        self.assertEqual(extra['review']['proof'],'independent')
+        self.assertEqual(extra['before'],self.digest)
+        self.finish('qa',status='PASS',digest=self.digest,proof='reran',checks=dict(unit=dict(status='PASS',proof='ok')))
+        tick()
+        self.assertEqual(self.current()['qa_after'],self.digest)
+        self.judge(True)
+        tick()
+        self.assertEqual(self.current()['state'],'approved',self.current()['error'])
+        self.assertEqual(len(self.jobs)-len(original),3)
+
+    def test_invalid_checks_retry_then_fail_routes_to_build(self):
+        self.start_checks()
+        self.checks(review='FAIL',malformed=True)
+        self.manager.tick()
+        self.assertIn('-v1-qa',tm.queue_id(self.current(),'qa'))
+        self.finish('qa',status='PASS',digest=self.digest,proof='new',checks=dict(unit=dict(status='PASS',proof='ok')))
+        self.manager.tick()
+        self.judge()
+        self.manager.tick()
+        self.assertEqual(self.current()['state'],'dispatch')
+        self.assertEqual(self.current()['attempt'],2)
+        self.assertIsNone(self.current()['qa_retry'])
+
+    def test_wrong_digest_and_changed_files_never_retry(self):
+        self.start_checks()
+        self.digest = 'other'
+        self.checks(malformed=True)
+        self.assertIn('버전 불일치',self.current()['error'])
+        self.digest = self.current()['frozen']
+        (self.store.cwd(self.current())/'item').write_text('drift')
+        self.checks(malformed=True)
+        self.assertIn('대상 변경',self.current()['error'])
+        self.assertFalse(self.current().get('qa_retry'))
+
+    def test_blocked_retry_requires_same_chat_for_another_round(self):
+        import team_pj
+        self.start_checks()
+        self.checks()
+        self.judge()
+        self.manager.tick()
+        self.manager.tick()
+        self.finish('qa',status='BLOCKED',digest=self.digest,proof='missing',
+                    checks=dict(unit=dict(status='BLOCKED',proof='test')))
+        self.manager.tick()
+        self.judge()
+        self.manager.tick()
+        self.assertEqual(self.current()['state'],'interrupted')
+        self.manager.tick()
+        self.assertEqual(self.current()['state'],'interrupted')
+        with patch('team_pj.projects.Catalog'),patch('team_pj.catalog_rows',return_value=[dict(path=str(self.project),label='app')]):
+            def retry(session):
+                return team_pj.handle(self.store,session,'again','$pj retry '+self.key,verified=True)
+            with self.assertRaises(ValueError):
+                retry('b')
+            self.assertIn('재검증 접수',retry('a'))
+            with self.assertRaises(ValueError):
+                retry('a')
+        self.manager.tick()
+        self.manager.tick()
+        self.assertIn('-v2-qa',tm.queue_id(self.current(),'qa'))
+        self.assertEqual(self.current()['attempt'],1)
+
+    def test_drift_after_retry_dispatch_blocks_summary(self):
+        self.start_checks()
+        self.checks(malformed=True)
+        self.manager.tick()
+        (self.store.cwd(self.current())/'item').write_text('changed during retry')
+        self.finish('qa',status='PASS',digest=self.digest,proof='ok',checks=dict(unit=dict(status='PASS',proof='ok')))
+        self.manager.tick()
+        self.assertIn('검증 이후 변경',self.current()['error'])
+        self.assertNotIn(tm.queue_id(self.current(),'summary'),self.jobs)
+
+    def test_dependencies_only_if_manifest_matches(self):
+        import team_checks
+        (self.project/'package.json').write_text('{}')
+        (self.project/'node_modules').mkdir()
+        for args in (['add','package.json'],['-c','user.name=test','-c','user.email=test@example.org',
+                                             'commit','-qm','manifest']):
+            subprocess.run(['git',*args],cwd=self.project,check=True)
+        self.start_checks()
+        work = self.store.cwd(self.current())
+        self.checks(malformed=True)
+        self.assertEqual(self.current()['qa_retry']['read_only_dependencies'],str(self.project/'node_modules'))
+        self.assertFalse((work/'node_modules').exists())
+        (self.project/'package.json').write_text('{"changed":true}')
+        with self.assertRaises(tm.localrig.Notice):
+            team_checks.dependencies(work)

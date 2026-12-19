@@ -310,11 +310,12 @@ def assess(role,body,profile,work,token,owner):
 def process(item,seat,role,profile,work,token,owner):
     import team_policy
     key = item.stem
-    require(re.fullmatch('qitem-[a-f0-9]{16}-[0-9]+-[a-z]+',key),'AGY 큐 ID 오류')
+    require(re.fullmatch('qitem-[a-f0-9]{16}-[0-9]+(?:-v[1-9][0-9]*)?-[a-z]+',key),'AGY 큐 ID 오류')
     localrig.local_only()
     row = localrig.rig('queue','show',key,'--full')
     body = json.loads(row['body'])
-    require(key=='qitem-{task}-{attempt}-{phase}'.format(**body) and body['phase'] in PHASES[role]
+    suffix = team_policy.retry_suffix(body,body['phase'])
+    require(key=='qitem-{task}-{attempt}{suffix}-{phase}'.format(suffix=suffix,**body) and body['phase'] in PHASES[role]
             and (role=='master' or seat.endswith('@team-'+body['task']))
             and hashlib.sha256(json.dumps(body,sort_keys=True).encode()).hexdigest()==json.loads(item.read_text()),
             'AGY 큐 본문 또는 대상 불일치')

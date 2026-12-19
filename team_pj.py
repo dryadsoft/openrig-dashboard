@@ -230,6 +230,16 @@ def handle(store, session, turn, prompt, *, client='codex', verified=False):
         return result if client=='codex' else result.replace('선택하려면 $pj','선택하려면 /pj')
 
     arg = (command.group(1) or '').strip() if command else (implicit or text)
+    if verified and arg.startswith('retry '):
+        key = arg[6:].strip()
+        tm.require(re.fullmatch('[a-f0-9]{16}',key),'$pj retry <id> 형식으로 입력하세요.')
+        task = store.get(key)
+        tm.require(task['project'] in paths and task['event'].startswith('pj-'+token+'-')
+                   and task.get('chat_origin') and task.get('unattended') and task.get('qa_retry')
+                   and task['state']=='interrupted' and task.get('qa_hold') and not task.get('qa_resume'),
+                   '이 대화에서 재검증을 보류한 작업만 다시 요청할 수 있습니다.')
+        store.save(task,'qa_resume',qa_resume=True,chat_turn=token+'-'+turn)
+        return '기존 구현 QA 재검증 접수 · '+key
     if verified and arg in ('progress','history'):
         import team_progress
         return team_progress.report(store,paths,tm.LABEL,history=arg=='history')

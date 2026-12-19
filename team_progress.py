@@ -22,13 +22,21 @@ def snapshot(task, previous, now, labels):
     phase = task.get('phase') if state=='running' else None
     attempt = task.get('attempt',1)
     key = [state,phase,attempt]
+    if task.get('qa_retry'):
+        key.append(task['qa_retry']['round'])
     since = previous['since'] if previous and previous['key']==key else min(now,task['updated'])
     label = PHASE.get(phase,labels.get(state,state))
+    if phase=='checks' and task.get('qa_retry'):
+        label = 'QA 재검증'
     if attempt>1 and phase:
         label = f'{attempt}차 '+label
     error = task.get('error') or ''
     if state in FINISHED:
         label = '완료' if state=='archived' else '취소'
+    elif state=='interrupted' and task.get('qa_hold') and not task.get('qa_resume'):
+        label = 'QA 재검증 보류'
+    elif task.get('qa_resume') and not error:
+        label = 'QA 재검증 접수'
     elif task.get('chat_decision'):
         label = '승인 접수'
     elif team_panel.needs_reply(task):
@@ -121,6 +129,12 @@ def report(store, paths, labels, history=False):
         if key in visible:
             elapsed = max(0,int((now-item['since'])/60))
             lines.append(f"{project(visible[key])} · {key}\n  {item['label']} · 단계 경과 {elapsed}분")
+            if visible[key].get('qa_retry') and visible[key]['state']=='interrupted':
+                detail = visible[key].get('error','').removeprefix('QA 재검증 보류 · ')
+                if detail:
+                    lines.append('  '+''.join(c for c in detail if c.isprintable())[:160])
+                if visible[key].get('qa_hold') and not visible[key].get('qa_resume'):
+                    lines.append('  원인 해소 후 같은 코드로 다시 검증할까요?\n  $pj retry '+key)
             if item['label']=='승인 대기':
                 lines.append('  해당 프로젝트에서 $pj review '+key)
     return '\n'.join(lines) or '진행 중인 작업 없음'

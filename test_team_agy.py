@@ -88,6 +88,23 @@ class Managed(unittest.TestCase):
             with self.assertRaises(ValueError):
                 agy.invoke(self.profile,self.home,'hello',token)
 
+    def test_verification_round_must_match_ticket(self):
+        seat = 'dev-qa@'+self.name
+        key = 'qitem-'+self.key+'-3-v1-qa'
+        path = agy.folder(self.name,'qa')
+        path.mkdir(parents=True)
+        body = dict(phase='qa',attempt=3,task=self.key,qa_retry=dict(round=1))
+        agy.ticket(seat,key,body)
+        item = path/(key+'.ticket')
+        row = dict(body=json.dumps(body),state='in-progress',qitemId=key,sourceSession='dashboard@external',
+                   destinationSession=seat,tags=['team-local-v1'])
+        with patch.object(localrig,'local_only'),patch.object(localrig,'rig',return_value=row):
+            with self.assertRaisesRegex(localrig.Notice,'이전 인수'):
+                agy.process(item,seat,'qa',self.profile,path,'token',{})
+            row['body'] = json.dumps(dict(body,qa_retry=dict(round=2)))
+            with self.assertRaisesRegex(localrig.Notice,'본문 또는 대상'):
+                agy.process(item,seat,'qa',self.profile,path,'token',{})
+
     def test_in_progress_never_repeats_work(self):
         key = 'qitem-'+self.key+'-1-job'
         path = agy.folder(self.name,'lead')
