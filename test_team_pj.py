@@ -39,10 +39,33 @@ class ProjectChat(unittest.TestCase):
     def say(self,text,session='one',turn='t1'):
         return pj.handle(self.db,session,turn,text)
 
+    def test_help_without_catalog_and_during_selection(self):
+        import team_runtime
+        with patch.object(projects,'Catalog',side_effect=AssertionError):
+            self.assertTrue(pj.candidate('$pj help','codex'))
+            answer = pj.handle(self.db,'one','t1','$pj help',verified=True)
+            for arg in ('help','current','clear','skills','request','followup','status',
+                        'progress','history','pending','review','retry'):
+                self.assertIn('$pj '+arg,answer)
+            for client in ('agy','claude','dashboard'):
+                answer = team_runtime.dispatch(self.db,client,'one','t2','/pj help')
+                self.assertIn('/pj request',answer)
+                self.assertIn('/commit-push',answer)
+                self.assertNotIn('$pj',answer)
+                self.assertNotIn('/pj pending',answer)
+        self.say('$pj 앱')
+        self.say('$pj')
+        self.say('$pj help')
+        self.assertIn(str(self.b),self.say('2'))
+        self.say('$pj help')
+        self.assertIn(str(self.b),self.say('$pj current'))
+        self.assertFalse(self.db.rows())
+
     def test_selection_only_by_shown_number(self):
         initial = self.config.read_bytes()
         self.assertIsNone(self.say('1'))
         menu = self.say('$pj')
+        self.assertIn('$pj help',menu)
         self.assertIn('1. 앱',menu)
         self.assertNotIn(str(self.a),menu)
         self.assertIsNone(self.say('1','other'))

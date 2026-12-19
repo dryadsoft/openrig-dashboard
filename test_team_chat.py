@@ -38,6 +38,15 @@ class Chat(unittest.TestCase):
         with patch.dict(os.environ,OPENRIG_SESSION_NAME=tm.MASTER_SEAT):
             return pj.handle(self.store,session,turn or str(self.turn),text,verified=True)
 
+    def test_help_keeps_task_but_requires_fresh_question(self):
+        self.say('$commit-push')
+        task, = self.store.rows()
+        review = '$pj review '+task['id']
+        self.assertIn(review,self.say('$pj help'))
+        self.assertIn('열린 승인 질문이 없습니다',self.say('승인'))
+        self.assertEqual(self.store.rows(),[task])
+        self.assertIn('승인 필요',self.say(review))
+
     def test_full_push(self):
         self.child()
         body = self.say('$commit-push')

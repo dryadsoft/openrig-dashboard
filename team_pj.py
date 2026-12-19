@@ -21,12 +21,41 @@ TTL = 300
 PAGE = 8
 
 
+def help_text(client, verified):
+    prefix = '$' if client=='codex' else '/'
+    lines = [
+        '$pj help · 프로젝트 선택과 작업 관리',
+        '$pj · 목록 열기 → 번호 입력',
+        '  next / prev / cancel · 다음 / 이전 / 닫기',
+        '$pj <name> · 이름, 그룹/이름 또는 등록 경로',
+        '$pj current · 현재 경로 확인',
+        '$pj clear · 선택 해제',
+        '$pj skills · 사용 가능한 스킬',
+        '작업 요청 · 선택 후 “로그인 오류 수정해줘”',
+        '$pj request <내용> · 새 작업',
+        '$pj followup <id> <내용> · 후속 작업',
+        '$pj status · 선택 프로젝트 최근 10건',
+        '$commit / $push / $commit-push · Git 요청',
+    ]
+    if verified:
+        lines.extend([
+            '진행 상황과 승인',
+            '$pj progress · 전체 진행 단계와 최근 활동',
+            '$pj history · 최근 알림 10건',
+            '$pj pending · 선택 프로젝트 승인 대기',
+            '$pj review <id> · 승인 질문 다시 열기',
+            '  질문 확인 후 5분 안에 승인 또는 거절 입력',
+            '$pj retry <id> · 보류된 검증 재개',
+        ])
+    return '\n'.join(lines).replace('$',prefix)
+
+
 def catalog_rows(catalog):
     return [entry for _,cells in project_grid.layout(catalog.entries,'',80,catalog.recent)
             for entry in cells]
 
 
-def listing(rows, current, page):
+def listing(rows, current, page, prefix='$'):
     pages = (len(rows)+PAGE-1)//PAGE
     lines = [f'프로젝트 선택 · {page+1}/{pages} · 번호 입력 또는 cancel']
     labels = [(row.get('group',''),row['label']) for row in rows]
@@ -40,7 +69,8 @@ def listing(rows, current, page):
         qualifier = ' · '+row['path'] if labels.count((group,row['label']))>1 else ''
         lines.append(f"{index}. {row['label']}"+qualifier+(' ✓' if row['path']==current else ''))
     if pages>1:
-        lines.append('prev / next · 이름으로 선택하려면 $pj <name>')
+        lines.append(f'prev / next · 이름으로 선택하려면 {prefix}pj <name>')
+    lines.append(f'도움말 · {prefix}pj help')
     lines.append('현재 경로 · '+(current or '미선택'))
     return '\n'.join(lines)
 
@@ -198,6 +228,14 @@ def handle(store, session, turn, prompt, *, client='codex', verified=False):
     raw = projects._read(state_file)
     state = projects._object(raw,{})
     pending = state.get('menu')
+    if command and command.group(1)=='help':
+        answer = help_text(client,verified)
+        # As with other intervening commands, require a fresh question before approval.
+        if verified and state.get('proposal'):
+            key = state.pop('proposal')['key']
+            projects._write(state_file,projects._encode(state),raw)
+            answer += '\n\n이전 질문 다시 확인 · $pj review '+key
+        return answer
     if implicit and implicit!='progress' and not state.get('path') and not pending:
         return None
     if reply and not pending:
@@ -226,8 +264,7 @@ def handle(store, session, turn, prompt, *, client='codex', verified=False):
         if not choices:
             raise ValueError('등록된 프로젝트가 없습니다 · Dashboard P에서 먼저 등록하세요')
         save(path=current,menu=dict(at=time.time(),rows=choices,revision=revision,page=page))
-        result = prefix+listing(choices,current,page)
-        return result if client=='codex' else result.replace('선택하려면 $pj','선택하려면 /pj')
+        return prefix+listing(choices,current,page,'$' if client=='codex' else '/')
 
     arg = (command.group(1) or '').strip() if command else (implicit or text)
     if verified and arg.startswith('retry '):
