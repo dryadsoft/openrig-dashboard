@@ -257,8 +257,14 @@ def respond(ui,win,ledger,task,*,retry=False):
             ledger.save(task,'intake_rejected',state='cancelled')
             return '접수를 거절했습니다'
     elif task['state']=='recommendation':
-        answer = ui.ask(win,'이 팀 구성으로 배정할까요?',context+task['project']+'\n'+
-                        task['recommendation']+'\n'+_json(task['profiles']),mode='conversation')
+        if task.get('implementation_followup'):
+            roles = [' · '.join((role,p['runtime'],p['model'],p['effort']))
+                     for role,p in task['profiles'].items()]
+            summary = '\n'.join([task['project'],'분석 작업 '+task['parent'],'구현 계획',task['criteria'],
+                                  '필수 검사 · '+', '.join(task['checks']),*roles,task['recommendation']])
+        else:
+            summary = context+task['project']+'\n'+task['recommendation']+'\n'+_json(task['profiles'])
+        answer = ui.ask(win,'이 팀 구성으로 배정할까요?',summary,mode='conversation')
         if answer is True:
             ledger.accept(task)
             return '승인한 프로필로 배정 대기'

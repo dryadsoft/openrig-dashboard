@@ -120,7 +120,15 @@ def user_event(event):
             and not any(event.get(k) for k in ('sourceSession','source_session','qitemId','queue_id')))
 
 
+PLAN_FOLLOWUP = re.compile(
+    r'(?:(?:좋아(?:요)?|그래|네|응|알겠어)[.,!]?\s*)?(?:그럼\s*)?'
+    r'(?:상세\s*)?계획(?:을)?\s*(?:세워서|세우고|수립해서|수립하고|대로)\s*'
+    r'(?:(?:구현|개발|작업)\s*)?진행\s*해(?:\s*줘요?|\s*주세요)?[.!]?')
+
+
 def chat_command(text):
+    if PLAN_FOLLOWUP.fullmatch(text):
+        return 'request '+text
     if text in team_chat.PENDING:
         return 'pending'
     if text in ('결과 알려줘','작업 결과 알려줘'):
@@ -246,7 +254,19 @@ def handle(store, session, turn, prompt, *, client='codex', verified=False):
         event = 'pj-'+token+'-'+turn
         if client=='claude':
             event += '-'+hashlib.sha256(current.encode()).hexdigest()
-        if implicit and body.startswith(('이어서 ','이전 작업에 이어 ')):
+        implementation = bool(verified and implicit and PLAN_FOLLOWUP.fullmatch(text))
+        if implementation:
+            history = [row for row in store.rows() if row['event'].startswith('pj-'+token+'-')]
+            replay = next((row for row in history if row['event']==event),None)
+            if replay:
+                parent = replay['parent']
+            elif (history and history[-1]['project']==current and history[-1]['state']=='archived'
+                  and history[-1].get('route')=='answer' and history[-1].get('report')):
+                parent = history[-1]['id']
+            else:
+                return ('이 대화에서 바로 이어갈 분석을 찾지 못했습니다. '
+                        '$pj status로 확인하고 $pj followup <id> 구현할 내용을 입력하세요.')
+        elif implicit and body.startswith(('이어서 ','이전 작업에 이어 ')):
             # Never borrow another project's or another conversation's context.
             previous = [row for row in store.rows() if row['project']==current
                         and row['event'].startswith('pj-'+token+'-') and row['state']!='cancelled']
@@ -258,12 +278,15 @@ def handle(store, session, turn, prompt, *, client='codex', verified=False):
             else:
                 prefix = '$' if client=='codex' else '/'
                 return '후속 작업을 지정하세요 · '+prefix+'pj status → '+prefix+'pj followup <id> 작업 내용'
-        task = store.request(current,event,body,parent,from_prompt=True,client=client)
+        task = store.request(current,event,body,parent,from_prompt=True,client=client,
+                             implementation=implementation)
         if verified and team_panel.needs_reply(task):
             return team_chat.present(store,task,turn,save)
         notice = ' · Dashboard에서 실행 범위 승인 필요' if task['state']=='git_proposed' else ''
         if task['state']=='intake':
             notice=' · Dashboard에서 요청 승인 필요'
+        if implementation and task['state'] in ('inbox','planning'):
+            notice = ' · 구현 계획 준비 중 · “승인 대기 보여줘”로 확인'
         if parent:
             notice += ' · 후속 대상 '+parent
         return '접수 · '+task['id']+notice+'\n'+current

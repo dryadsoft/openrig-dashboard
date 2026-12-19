@@ -243,3 +243,53 @@ class Chat(unittest.TestCase):
         self.store.save(held,'cancel',state='cancelled')
         self.manager.tick()
         self.assertFalse(self.jobs)
+
+    def completed_analysis(self):
+        self.say('앱 공지 모달 먼저 분석해줘')
+        self.key = self.store.rows()[-1]['id']
+        self.manager.tick()
+        self.answer('plan',route='answer',answer='기존 공통 모달 재사용',proof='checked app')
+        return self.key
+
+    def test_plan_followup_from_analysis_to_team(self):
+        parent = self.completed_analysis()
+        prompt = '좋아. 상세계획세워서 진행해'
+        self.assertIn(parent,self.say(prompt,turn='follow'))
+        self.say(prompt,turn='follow')
+        self.assertEqual(len(self.store.rows()),2)
+        self.key = self.store.rows()[-1]['id']
+        self.assertEqual(self.current()['parent'],parent)
+        self.manager.tick()
+        msg = json.loads(self.jobs[tm.queue_id(self.current(),'plan')]['body'])
+        self.assertEqual(msg['prior_request']['analysis'],'기존 공통 모달 재사용')
+        self.assertNotIn('git_consent',self.current())
+        self.answer('plan',route='team',category='ui',risk='normal',
+                    criteria='앱별 공지와 스토어 이동 버튼 구현',checks=['offline'],resources=[])
+        self.assertEqual(self.current()['state'],'recommendation')
+        preview = self.say('승인 대기 보여줘')
+        self.assertIn('스토어 이동 버튼',preview)
+        self.assertIn('offline',preview)
+        self.say('승인')
+        self.manager.tick()
+        self.assertEqual(self.current()['state'],'waiting')
+        self.assertEqual(self.current()['route'],'team')
+        self.assertIn('스토어 이동 버튼',tm.team_policy.work(self.current(),'job')['criteria'])
+
+    def test_plan_followup_does_not_borrow_context(self):
+        self.completed_analysis()
+        self.say('$pj demo',session='other')
+        self.assertIn('찾지 못했습니다',self.say('상세 계획을 세워서 진행해줘',session='other'))
+        self.say('$commit-push')
+        self.assertIn('찾지 못했습니다',self.say('계획대로 진행해'))
+        self.assertEqual(len(self.store.rows()),2)
+        for prompt in ('진행해','좋아','계획대로 진행해?', '상세 계획만 세워줘','구현하지 말고 계획 세워서 진행해'):
+            self.assertIsNone(self.say(prompt),prompt)
+
+    def test_followup_cannot_finish_as_an_answer(self):
+        self.completed_analysis()
+        self.say('좋아. 상세계획세워서 진행해')
+        self.key = self.store.rows()[-1]['id']
+        self.manager.tick()
+        with self.assertRaisesRegex(AssertionError,'독립 팀'):
+            self.answer('plan',route='answer',answer='계획만 완료',proof='nothing built')
+        self.assertEqual(self.current()['state'],'planning')
