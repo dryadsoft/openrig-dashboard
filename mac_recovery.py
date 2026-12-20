@@ -2,6 +2,8 @@
 import json
 import os
 from pathlib import Path
+import re
+import shlex
 import subprocess
 import sys
 import time
@@ -134,6 +136,42 @@ def separate_spaces(socket, live):
     return [f"에이전트 {len(live)}개를 개별 Space에 연결했습니다."]
 
 
+def viewer_command(seat, runtime, pane_id):
+    # Herdr can submit this before the new shell leaves canonical mode on macOS.
+    # Keep the whole line below MAX_CANON. Retry only a quick attach failure,
+    # never type a second command into a possibly attached client.
+    agent = {"agy-plain":"agy", "agy-managed":"agy", "claude-code":"claude"}.get(runtime,runtime)
+    if (not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*@[a-zA-Z0-9_][a-zA-Z0-9_.-]*",seat)
+            or not re.fullmatch(r"[a-zA-Z0-9_:-]+",pane_id)
+            or not re.fullmatch(r"[a-zA-Z0-9_-]+",agent)):
+        raise ValueError("연결 대상 확인 필요")
+    script = ('start=$(date +%s); "$1" terminal attach "$2" || { '
+              '[ $(($(date +%s)-start)) -lt 5 ] || exit 1; sleep 1; '
+              'exec "$1" terminal attach "$2"; }')
+    command = shlex.join(["env", "HERDR_AGENT="+agent, "OPENRIG_TILE="+pane_id,
+                          "/bin/sh", "-c", script, "openrig-view", localrig.RIG, seat])
+    if len(command.encode()) >= 900 or not command.isprintable():
+        raise ValueError("연결 명령 길이 또는 경로 확인 필요")
+    return command
+
+
+def open_viewer(seat, runtime):
+    localrig.local_only()
+    label = seat.split("@",1)[0]
+    viewer_command(seat,runtime,"new")
+    pane = herdr_result("workspace","create","--cwd",str(Path.home()),
+                        "--label",label,"--no-focus")["root_pane"]
+    pid = pane["pane_id"]
+    command = viewer_command(seat,runtime,pid)
+    herdr_result("tab","rename",pane["tab_id"],label)
+    current = herdr_result("pane","get",pid)["pane"]
+    if (current.get("focused") is not False or not pane.get("terminal_id")
+            or current.get("terminal_id")!=pane["terminal_id"] or current.get("agent")):
+        raise RuntimeError(f"{seat} 새 패널 변경 감지 · 입력 보류")
+    output("herdr","--session",SESSION,"pane","run",pid,command)
+    return pid
+
+
 def show_missing(separate=False):
     roster = rows()
     live = {r["canonicalSessionName"]: r for r in roster
@@ -148,12 +186,10 @@ def show_missing(separate=False):
     missing = live.keys() - visible
     if not missing and not separate:
         return [f"실행 중인 {len(live)}개 좌석이 모두 Agents에 표시됩니다."]
-    for seat in sorted(missing - panels.keys()):
+    opened = {}
+    for seat in sorted(missing - panels.keys(), key=lambda s:(s!="orch-master@team-master",s)):
         print(f"{seat} 연결 중", flush=True)
-        opened = json.loads(output("rig", "terminal", "open", f"seat:{live[seat]['rigName']}/{live[seat]['logicalId']}",
-                                   "--provider", "herdr", "--session", SESSION, "--json"))
-        if seat not in opened["opened"]:
-            raise RuntimeError(f"{seat} 연결 실패: {opened.get('notes', [])}")
+        opened[seat] = open_viewer(seat, live[seat]["runtime"])
     deadline = time.monotonic() + 8
     while True:
         panels, visible = seat_panels(socket)
@@ -161,6 +197,9 @@ def show_missing(separate=False):
         if not remaining or time.monotonic() >= deadline:
             break
         time.sleep(0.4)
+    failed = [seat for seat,pid in opened.items() if pid not in panels.get(seat,[])]
+    if failed:
+        raise RuntimeError("실제 터미널 연결 미확인 · " + ", ".join(failed))
     # Report identity only for an attached viewer that Herdr did not detect.
     for seat in sorted(remaining.intersection(panels)):
         runtime = live[seat]["runtime"]
