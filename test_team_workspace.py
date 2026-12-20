@@ -31,6 +31,44 @@ class WorkspaceTests(unittest.TestCase):
         self.project = repository(self.home / 'project')
         self.root = self.home / 'tasks'
 
+    def test_transfer_frozen_candidate(self):
+        remote = repository(self.home / 'submodule')
+        git(self.project, '-c', 'protocol.file.allow=always', 'submodule',
+            'add', str(remote), 'module')
+        (self.project / '.gitignore').write_text('cache\n')
+        git(self.project,'add','.gitignore')
+        git(self.project,'commit','-am','add module')
+        src = workspace.prepare(self.root,'a',self.project)
+        dst = workspace.prepare(self.root,'b',self.project)
+        base = workspace.digest(src)
+        (src/'tracked').write_text('staged')
+        git(src,'add','tracked')
+        (src/'tracked').write_text('edit')
+        (src/'module'/'tracked').unlink()
+        (src/'module'/'new file').write_bytes(b'a\0b')
+        (src/'cache').write_text('ignored')
+        frozen = workspace.digest(src)
+        for _ in range(2):
+            workspace.transfer_candidate(src,dst,base,frozen)
+            self.assertEqual(workspace.digest(dst),frozen)
+        self.assertFalse((dst/'cache').exists())
+        (dst/'tracked').write_text('independent')
+        self.assertEqual((src/'tracked').read_text(),'edit')
+        with self.assertRaises(workspace.WorkspaceError):
+            workspace.transfer_candidate(src,dst,base,frozen)
+        self.assertEqual((dst/'tracked').read_text(),'independent')
+
+    def test_candidate_rejects_stale_or_sensitive_source(self):
+        src = workspace.prepare(self.root,'a',self.project)
+        dst = workspace.prepare(self.root,'b',self.project)
+        base = workspace.digest(src)
+        (src/'tracked').write_text('edit')
+        (src/'.env').write_text('private')
+        for frozen in (base,workspace.digest(src)):
+            with self.assertRaises(workspace.WorkspaceError):
+                workspace.transfer_candidate(src,dst,base,frozen)
+            self.assertEqual(workspace.digest(dst),base)
+
     def test_isolation_and_idempotent_reuse(self):
         original_head = git(self.project, 'rev-parse', 'HEAD')
         (self.project / 'tracked').write_text('local work')

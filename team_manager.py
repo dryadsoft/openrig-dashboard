@@ -303,6 +303,46 @@ class Ledger:
         require(snapshot['state']=='recommendation', '추천 승인 대상이 아닙니다')
         return self.save(snapshot,'accepted',state='waiting')
 
+    def candidates(self, task):
+        if (task.get('linked_task') or task.get('operations') or task.get('delivery')
+                or not re.search(r'검증|검사|테스트|재확인|\b(?:verify|verification|validate|test|qa)\b',
+                                 task['request'], re.I)):
+            return {}
+        return {row['id']:row['frozen'] for row in self.rows()
+                if row['project']==task['project'] and row['id']!=task['id']
+                and (not task.get('parent') or task['parent']==row['id'])
+                and row.get('route')=='team' and row['state'] in ('archived','interrupted')
+                and row.get('cwd') and row.get('baseline')
+                and re.fullmatch('[a-f0-9]{64}',row.get('frozen') or '')}
+
+    def verification_source(self, task):
+        criteria = task['criteria']
+        marker = 'verify-candidate:'
+        jobs = str(self.root/'jobs')+'/'
+        if marker not in criteria and jobs not in criteria:
+            parent = task.get('parent')
+            offered = task.get('verification_candidates',{})
+            if not parent or parent not in offered or not re.search(
+                    r'(?:검증|검사|테스트)만|(?:수정|변경)\s*없이.{0,30}(?:검증|검사|테스트)|verify only',
+                    task['request'],re.I):
+                return None
+            criteria = marker+parent+':'+offered[parent]
+        pins = re.findall(r'verify-candidate:([a-f0-9]{16}):([a-f0-9]{64})(?![a-f0-9])',criteria)
+        require(len(pins)==criteria.count(marker),'검증 후보 지정 형식 확인 필요')
+        options = self.candidates(task)
+        if not pins and jobs in criteria and '/worktree' in criteria:
+            # Older plans named the managed worktree and its full host digest.
+            pins = [(key,value) for key,value in options.items()
+                    if jobs+key+'/worktree' in criteria and value in criteria]
+            require(pins,'기존 검증 후보 경로와 해시 확인 필요')
+        if not pins:
+            return None
+        require(len(pins)==1 and task.get('route')=='team','독립 검증 후보 한 건만 지정하세요')
+        key,value = pins[0]
+        require(options.get(key)==value and task.get('verification_candidates',options).get(key)==value,
+                '검증 후보 프로젝트·상태·해시 확인 필요')
+        return dict(id=key,digest=value)
+
     def cwd(self, t):
         if t.get('route')=='contract':
             return team_contract.workspace(self,t)
@@ -557,6 +597,7 @@ class Manager:
                 spec = team_delivery.snapshot(t['project'],action) if action else None
                 contract = team_contract.candidate(t['project'],spec)
                 t = s.save(t,'routing',routing=1,delivery=spec,unattended=True,git_classifier=True,
+                           verification_candidates={} if action else s.candidates(t),
                            contract=contract,master_advisors={} if action else team_advisors.selected(s.home,t,master=True))
             if 'lesson_context' not in t:
                 t = self.lesson_snapshot(t,master=True)
@@ -663,6 +704,10 @@ class Manager:
             self.available -= 1
             return s.save(t,'expanded',state='dispatch')
         if state=='waiting':
+            if t.get('candidate_hold'):
+                return
+            if unattended:
+                s.verification_source(t)
             busy = [r for r in s.rows() if r['state'] in ACTIVE]
             require(all(s.get(d)['state']=='archived' for d in t['after']), '선행 작업 대기')
             if unattended and t.get('resources'):
@@ -697,6 +742,16 @@ class Manager:
                 cwd = team_contract.workspace(s,t,create=True)
             else:
                 cwd = team_workspace.prepare(s.root/'jobs', t['id'],Path(t['project']))
+            if unattended and t.get('route')=='team':
+                try:
+                    pin = s.verification_source(t)
+                    if pin:
+                        source = s.get(pin['id'])
+                        team_workspace.transfer_candidate(s.cwd(source),cwd,source['baseline'],pin['digest'])
+                        t = s.save(t,'candidate_ready',verification_source=pin)
+                except (ValueError,OSError,team_workspace.WorkspaceError) as exc:
+                    return s.save(t,'candidate_hold',state='waiting',candidate_hold=True,
+                                  error='검증 후보 준비 보류 · '+str(exc)[:180])
             if t.get('operations') and not t.get('ops_prepared'):
                 require(t.get('ops_approved') and t['operations']==team_tools.parse(t['project'],t['request']),
                         '승인 후 경로 또는 스킬 변경')
@@ -980,6 +1035,9 @@ class Manager:
                 t = s.save(t,'runtime_evidence',observed=observed)
             return s.reported(t['id'],t['reason'])
         if t['state']=='dispatch':
+            if t.get('verification_source') and t['attempt']>1:
+                require(team_workspace.digest(cwd)==t['verification_source']['digest'],
+                        '검증 후보 변경 · 재배정 중단')
             for role,profile in t.get('advisors',{}).items():
                 if role in t.get('advice',{}):
                     continue
@@ -1058,7 +1116,10 @@ class Manager:
             return s.save(t,'verification_ready',phase='checks',verification_report=report)
         if phase=='build':
             require(data['summary'].strip(),'구현 결과 누락')
-            return s.save(t,'freeze',phase='checks',build=data['summary'],frozen=team_workspace.digest(cwd),
+            frozen = team_workspace.digest(cwd)
+            if t.get('verification_source'):
+                require(frozen==t['verification_source']['digest'],'검증 전용 후보 변경 · 평가 중단')
+            return s.save(t,'freeze',phase='checks',build=data['summary'],frozen=frozen,
                           proposals={**t.get('proposals',{}),**team_lessons.proposal('build',data)})
         if phase=='summary':
             require(data['summary'].strip(),'팀 결과 누락')

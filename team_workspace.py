@@ -12,15 +12,18 @@ class WorkspaceError(RuntimeError):
     pass
 
 
-def _git(cwd, *args):
+def _git_env():
     # A caller's Git environment must not redirect operations into another repo.
-    env = {key: value for key, value in os.environ.items()
+    return {key: value for key, value in os.environ.items()
            if key not in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR',
                           'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY',
                           'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE')}
+
+
+def _git(cwd, *args):
     try:
         return subprocess.check_output(
-            ['git', '-C', str(cwd), *args], stderr=subprocess.PIPE, env=env)
+            ['git', '-C', str(cwd), *args], stderr=subprocess.PIPE, env=_git_env())
     except subprocess.CalledProcessError as exc:
         raise WorkspaceError(
             f'Git {args[0]} failed in {cwd}: {os.fsdecode(exc.stderr).strip()}') from exc
@@ -212,3 +215,68 @@ def digest(cwd: Path) -> str:
             or untracked != _git(cwd, 'ls-files', '--others', '--exclude-standard', '-z')):
         raise WorkspaceError('Workspace changed while hashing')
     return hasher.hexdigest()
+
+
+def _candidate_patches(source, target):
+    """Prepare every repository before writing. Never copy .git, caches or ignored files."""
+    import team_batch
+    if (_repo(source)!=source or _repo(target)!=target or source==target
+            or _head(source)!=_head(target) or _git_path(source,'--git-dir')==_git_path(target,'--git-dir')):
+        raise WorkspaceError('검증 후보 저장소 또는 기준 커밋 불일치')
+    if _git(target,'status','--porcelain','-z','--ignore-submodules=none'):
+        raise WorkspaceError('검증 대상 작업 폴더 변경 감지')
+    if _git(source,'ls-files','--unmerged','-z'):
+        raise WorkspaceError('검증 후보 병합 충돌')
+    options = ['--binary','--no-renames','--no-ext-diff','--no-textconv',
+               '--src-prefix=a/','--dst-prefix=b/','--ignore-submodules=all']
+    for staged in (True,False):
+        flags = ['--cached'] if staged else []
+        names = _git(source,'diff',*flags,'--ignore-submodules=all','--no-renames','--name-only','-z')
+        patch = _git(source,'diff',*flags,*options)
+        untracked = [] if staged else _git(source,'ls-files','--others','--exclude-standard','-z').split(b'\0')[:-1]
+        chunks = [patch]
+        for raw in names.split(b'\0')[:-1]+untracked:
+            name = os.fsdecode(raw)
+            if (not name.isprintable() or Path(name).is_absolute() or '..' in Path(name).parts
+                    or team_batch.UNSAFE.search(name)):
+                raise WorkspaceError('검증 후보에 민감 파일 또는 생성물 포함')
+            for root in (source,target):
+                path = root/name
+                if path.resolve()!=path or (path.exists() and not path.is_file()):
+                    raise WorkspaceError('검증 후보 파일 경로 확인 필요')
+            if raw in untracked:
+                if (target/name).exists():
+                    raise WorkspaceError('기존 검증 파일 덮어쓰기 금지')
+                diff = subprocess.run(['git','-C',str(source),'diff','--no-index',*options,
+                                       '--',os.devnull,name],env=_git_env(),capture_output=True)
+                if diff.returncode!=1:
+                    raise WorkspaceError('검증 후보 신규 파일 비교 실패')
+                chunks.append(diff.stdout)
+        payload = b''.join(chunks)
+        if payload:
+            if team_batch.SECRET.search(payload) or re.search(rb'(?m)^(?:new file |old |new |deleted file )mode (?:120000|160000)',payload):
+                raise WorkspaceError('검증 후보의 민감 정보 또는 링크 변경 확인 필요')
+            yield target,staged,payload
+    for module,_ in _gitlinks(source):
+        yield from _candidate_patches(source/module,target/module)
+
+
+def transfer_candidate(source, target, baseline, frozen):
+    """Copy only a frozen change set to an isolated baseline. Never repair a dirty target."""
+    if source==target or digest(source)!=frozen:
+        raise WorkspaceError('기존 검증 후보 변경')
+    before = digest(target)
+    if before==frozen:
+        return
+    if before!=baseline:
+        raise WorkspaceError('검증팀 기준 변경 · 덮어쓰기 보류')
+    patches = list(_candidate_patches(source,target))
+    for repo,staged,patch in patches:
+        try:
+            subprocess.run(['git','-C',str(repo),'apply','--whitespace=nowarn',
+                            *(['--index'] if staged else []),'-'],input=patch,
+                           env=_git_env(),check=True,stderr=subprocess.PIPE)
+        except subprocess.CalledProcessError as exc:
+            raise WorkspaceError('검증 후보 적용 실패 · 부분 사본 배정 금지') from exc
+    if digest(target)!=frozen or digest(source)!=frozen:
+        raise WorkspaceError('검증 후보 전송 후 해시 불일치 · 배정 금지')

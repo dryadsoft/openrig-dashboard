@@ -297,6 +297,73 @@ class VerificationRecovery(unittest.TestCase):
                    closingTransition=dict(actorSession=row['destinationSession']),
                    closureReason='no-follow-on',resolution=tm.encode(data))
 
+    def test_candidate_transfer_failure_does_not_start_or_loop(self):
+        self.start_checks()
+        task = self.current()
+        saved = self.store.save(task,'fixture',state='preparing',route='team')
+        pin = dict(id=task['id'],digest=task['frozen'])
+        started = list(self.rig.started)
+        with patch.object(self.store,'verification_source',return_value=pin), \
+                patch.object(tm.team_workspace,'transfer_candidate',
+                             side_effect=tm.team_workspace.WorkspaceError('changed')) as transfer:
+            self.manager.advance(saved)
+            self.manager.advance(self.current())
+            transfer.assert_called_once()
+        self.assertEqual(self.rig.started,started)
+        self.assertTrue(self.current()['candidate_hold'])
+        self.assertEqual(self.current()['state'],'waiting')
+        self.assertIn('changed',self.current()['error'])
+
+    def test_verification_only_pins_previous_candidate(self):
+        key = ManagerTests.register(self,'previous')
+        self.manager.tick()
+        previous = self.store.get(key)
+        src = self.store.cwd(previous)
+        (src/'notice').write_text('candidate')
+        frozen = tm.team_workspace.digest(src)
+        self.store.save(previous,'hold',state='archived',frozen=frozen)
+        self.rig.unattended = True
+        self.rig.version = '1.0.0'
+        self.rig.address = lambda name,role: tm.MASTER_SEAT if role=='master' else role+'@'+name
+        self.rig.start_member = lambda name,role: None
+        self.manager.verify_role = lambda name,role: None
+        event = 'pj-'+tm.hashlib.sha256(b'a').hexdigest()+'-verify'
+        self.key = self.store.request(str(self.project),event,'BookTower 검증 진행해',
+                                      parent=key,from_prompt=True)['id']
+        tick = self.manager.tick
+        tick()
+        self.assertEqual(self.current()['verification_candidates'],{key:frozen})
+        self.finish('plan',route='team',category='logic',risk='normal',
+                    criteria=f'verify-candidate:{key}:{frozen}',checks=['unit'],resources=[])
+        tick()
+        tick()
+        task = self.current()
+        self.assertEqual(task.get('phase'),'job',task.get('error'))
+        dst = self.store.cwd(task)
+        self.assertNotEqual(src,dst)
+        self.assertEqual(tm.team_workspace.digest(dst),frozen)
+        explicit = dict(task,request='BookTower 검증만 진행해',criteria='BookTower')
+        self.assertEqual(self.store.verification_source(explicit),task['verification_source'])
+        self.assertIsNone(self.store.verification_source(dict(explicit,parent=None)))
+        self.assertIsNone(self.store.verification_source(dict(explicit,request='수정하고 검증 진행해')))
+        legacy = dict(task,criteria=f'후보 {src} 해시 {frozen}')
+        self.assertEqual(self.store.verification_source(legacy),task['verification_source'])
+        for overrides in [dict(project='other'),dict(parent='other'),dict(request='개발 진행해'),
+                          dict(verification_candidates={}),dict(criteria='verify-candidate:unknown')]:
+            with self.assertRaises(ValueError):
+                self.store.verification_source(dict(task,**overrides))
+        self.finish('job',instructions='verify')
+        tick()
+        tick()
+        body = json.loads(self.jobs[tm.queue_id(task,'build')]['body'])
+        self.assertEqual(body['verification_source']['digest'],frozen)
+        self.assertNotIn('Make the requested local change',body['instruction'])
+        (dst/'notice').write_text('drift')
+        self.finish('build',summary='done')
+        tick()
+        self.assertIn('후보 변경',self.current()['error'])
+        self.assertEqual((src/'notice').read_text(),'candidate')
+
     def start_checks(self,attempt=1,gate='unit'):
         self.rig.unattended = True
         self.rig.version = '1.0.0'
