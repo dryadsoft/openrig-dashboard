@@ -561,6 +561,8 @@ class Manager:
                     raise
                 return s.save(t,'duplicate',state='duplicate',duplicate_of=pair,
                               report='기존 작업에 연결 · '+' / '.join(pair))
+            if not result:
+                self.resume_claim(t,MASTER,'master',row)
             if result:
                 team_profiles.measure(s.home,t,'plan','master',row,result)
                 master_note = team_lessons.proposal('plan',result)
@@ -759,6 +761,16 @@ class Manager:
     def verify_role(self,name,role):
         return team_seats.verify(self.rig,name,role)
 
+    def resume_claim(self,t,name,role,row):
+        if row.get('state')!='in-progress' or not isinstance(self.rig,Rig):
+            return
+        try:
+            import team_login
+            team_login.resume_claim(self.store,self.rig,t,name,role,row)
+        except Exception as exc:
+            # Recovery is optional. Never interrupt the original job on probe failure.
+            print('로그인 작업 재개 미확인',t['id'],type(exc).__name__,file=sys.stderr)
+
     def deliver(self,name,role,key,payload):
         seat = self.rig.address(name,role)
         self.verify_role(name,role)
@@ -800,6 +812,8 @@ class Manager:
             return t,None
         row=receipt(key)
         data = team_policy.response(row,key,seat,team_policy.work(t,phase),allow_blocked=t.get('route') in ('doc','solo','contract'))
+        if not data:
+            self.resume_claim(t,name,role,row)
         if data:
             team_profiles.measure(self.store.home,t,phase,role,row,data)
         return t,data

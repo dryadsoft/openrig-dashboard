@@ -19,8 +19,12 @@ RESUMABLE = {'expanding','launching','dispatch','running','evaluation','approved
 
 
 def before_boot(row, boot):
+    return timestamp_before(row.get('sessionStartedAt'),boot)
+
+
+def timestamp_before(value, boot):
     try:
-        stamp = datetime.fromisoformat(row['sessionStartedAt'].replace('Z','+00:00'))
+        stamp = datetime.fromisoformat(value.replace('Z','+00:00'))
         return bool(stamp.tzinfo and 0 < stamp.timestamp() < boot <= time.time())
     except (KeyError, ValueError, TypeError, AttributeError):
         return False
@@ -213,6 +217,85 @@ def main():
     except Exception as error:
         print(str(error)[:120] if isinstance(error,ValueError) else type(error).__name__,file=sys.stderr)
         sys.exit(1)
+
+
+def interrupted_prompt(seat):
+    target = '=' + seat
+    panes = localrig.run('tmux','list-panes','-s','-t',target,'-F',
+                         '#{session_attached} #{pane_in_mode} #{pane_dead}')
+    if panes.splitlines() != ['0 0 0']:
+        return False
+    screen = localrig.run('tmux','capture-pane','-p','-J','-t',target+':')
+    lines = [line.strip() for line in screen.splitlines() if line.strip()]
+    prompt = max((i for i,line in enumerate(lines) if line.startswith('›')),default=-1)
+    return (2 <= prompt < len(lines)-1 and lines[prompt]=='› Ask Codex to do anything'
+            and lines[prompt-2].startswith('■ Conversation interrupted')
+            and set(lines[prompt-1])==set(lines[prompt+1])=={'─'}
+            and 'esc to interrupt' not in screen.lower() and 'background terminal' not in screen.lower())
+
+
+def resume_claim(store, rig, task, name, role, item):
+    """Called under manager.lock after team_policy.response verified the original payload."""
+    path = store.root/'login-recovery.json'
+    if (item['state']!='in-progress' or not task.get('unattended') or not rig.unattended
+            or task['state'] not in ('planning','running','evaluation')
+            or item.get('blockedOn') or item.get('handedOffTo') or item.get('expiresAt')
+            or not path.is_file() or os.getenv('OPENRIG_SESSION_NAME')):
+        return
+    data = json.loads(path.read_text())
+    key, seat = item['qitemId'], item['destinationSession']
+    boot = data['boot']
+    if (not data.get('done') or key in data.get('nudges',{})
+            or not 0 <= time.time()-data['finished'] <= 180
+            or not all(timestamp_before(item.get(field),boot) for field in ('claimedAt','tsUpdated'))
+            or recovery.boot_time()!=boot):
+        return
+    state = rig._state(name)
+    if state.get('stop_intent') or state.get('restore_attempt') or role not in state['launched']:
+        return
+    row = rig._inventory(name,state)[1][role]
+    token = data['launches'].get(row['nodeId'])
+    if (not token or token!=row.get('resumeToken') or row.get('restoreOutcome')!='resumed'
+            or not timestamp_before(row.get('sessionStartedAt'),data['finished'])
+            or timestamp_before(row.get('sessionStartedAt'),boot)
+            or row.get('runtime')!='codex' or row['canonicalSessionName']!=seat
+            or row.get('sessionStatus')!='running' or row.get('startupStatus')!='ready'
+            or row.get('intentionallyStopped') is not False or row.get('terminalActive') is not False
+            or row.get('needsAttention') is not False or row.get('arbitratedNeedsInput')
+            or (row.get('agentActivity') or {}).get('state') not in ('idle','unknown')
+            or row.get('heldReason') or row.get('inProgressWorkCount')!=1
+            or row.get('pendingWorkCount')!=0 or row.get('blockedWorkCount')!=0
+            or (row.get('identityVerdict') or {}).get('verdict')!='verified'
+            or not recovery.live_codex_identity(row,None)):
+        return
+    status = localrig.rig('seat','status',seat)
+    activity = status.get('activityState') or {}
+    guard = status.get('typingGuard') or {}
+    if (guard.get('nodeId')!=row['nodeId'] or guard.get('pending') is not False
+            or guard.get('heldCount')!=0 or guard.get('effective') is not False
+            or (status.get('nativeInput') or {}).get('unresolved')!=[]
+            or activity.get('activity')!='idle-at-prompt' or activity.get('backgroundWork')
+            or (activity.get('needsInput') or {}).get('count')!=0
+            or localrig.rig('seat','held-messages',seat).get('total')!=0
+            or store.get(task['id'])['version']!=task['version']
+            or not interrupted_prompt(seat)):
+        return
+    current = tm.receipt(key)
+    fields = ('state','claimedAt','tsUpdated','body','tags','sourceSession','destinationSession',
+              'blockedOn','handedOffTo','expiresAt','lastHeartbeat','lastNudgeAttempt')
+    if (any(current.get(k)!=item.get(k) for k in fields)
+            or not interrupted_prompt(seat)):
+        return
+    # A timeout can mean delivery succeeded. Never replay an uncertain send.
+    record = dict(seat=seat,attempted=time.time(),confirmed=False)
+    data.setdefault('nudges',{})[key] = record
+    write_json(path,data)
+    message = (f'로그인 복구 · 기존 큐 {key} 상태와 작업 기록을 확인하세요. '
+               '본인 담당 in-progress 상태이고 중단된 경우에만 기존 범위에서 이어서 진행하세요. '
+               '완료 작업, 외부 작업을 반복하거나 새 큐를 생성하지 마세요. 승인 대기는 유지하세요.')
+    localrig.run(localrig.RIG,'send',seat,message,'--wait-for-idle','1','--verify',timeout=12)
+    record['confirmed'] = True
+    write_json(path,data)
 
 
 if __name__=='__main__':

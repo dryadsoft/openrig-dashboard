@@ -95,3 +95,115 @@ class LoginTests(unittest.TestCase):
         self.assertEqual(job['ThrottleInterval'],30)
         with self.assertRaises(ValueError):
             team_service.render(*args,login=True,runtime=True)
+
+
+class ClaimRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.store = Mock(root=Path(tmp.name))
+        self.task = dict(id='abc',version=4,state='running',unattended=True)
+        self.store.get.return_value = self.task
+        self.rig = Mock(spec=boot.tm.Rig,unattended=True)
+        self.rig._state.return_value = dict(launched=['build'])
+        self.path = self.store.root/'login-recovery.json'
+        now = time.time()
+        self.data = dict(boot=int(now)-60,finished=now-2,done=True,launches={'n':'token'})
+        self.path.write_text(json.dumps(self.data))
+        self.seat = 'dev-build@team-abc'
+        self.row = dict(nodeId='n',agentActivity=dict(state='unknown'),resumeToken='token',restoreOutcome='resumed',runtime='codex',
+                        canonicalSessionName=self.seat,sessionStatus='running',startupStatus='ready',
+                        sessionStartedAt=boot.datetime.fromtimestamp(now-10).astimezone().isoformat(),
+                        intentionallyStopped=False,terminalActive=False,needsAttention=False,
+                        inProgressWorkCount=1,pendingWorkCount=0,blockedWorkCount=0,
+                        identityVerdict=dict(verdict='verified'))
+        self.rig._inventory.return_value = ({},{'build':self.row})
+        self.item = dict(qitemId='qitem-abc-3-v2-build',destinationSession=self.seat,state='in-progress',
+                         claimedAt='2025-01-01T00:00:00Z',tsUpdated='2025-01-01T00:00:00Z')
+        self.status = dict(typingGuard=dict(nodeId='n',pending=False,heldCount=0,effective=False),
+                           nativeInput=dict(unresolved=[]),activityState=dict(activity='idle-at-prompt',
+                           needsInput=dict(count=0)))
+        self.screen = '■ Conversation interrupted - use /feedback if something went wrong\n\n────\n› Ask Codex to do anything\n────\n  Context 20%'
+        self.send = Mock()
+        def run(*args,**kwargs):
+            if args[1]=='list-panes':
+                return '0 0 0'
+            if args[1]=='capture-pane':
+                return self.screen
+            return self.send(*args,**kwargs)
+        for context in (patch.dict(boot.os.environ,{'OPENRIG_SESSION_NAME':''}),
+                        patch.object(boot.recovery,'boot_time',return_value=self.data['boot']),
+                        patch.object(boot.recovery,'live_codex_identity',return_value=True),
+                        patch.object(boot.localrig,'rig',side_effect=lambda _,cmd,seat:
+                                     self.status if cmd=='status' else {'total':0}),
+                        patch.object(boot.localrig,'run',side_effect=run)):
+            context.start()
+            self.addCleanup(context.stop)
+
+    def check_claim(self,**changes):
+        with patch.object(boot.tm,'receipt',return_value=self.item):
+            boot.resume_claim(self.store,self.rig,self.task,'team-abc','build',dict(self.item,**changes))
+
+    def test_resume_same_item_once(self):
+        self.check_claim()
+        self.check_claim()
+        self.send.assert_called_once()
+        args = self.send.call_args.args
+        self.assertEqual(args[1:3],('send',self.seat))
+        self.assertIn(self.item['qitemId'],args[3])
+        self.assertIn('--wait-for-idle',args)
+        self.assertTrue(json.loads(self.path.read_text())['nudges'][self.item['qitemId']]['confirmed'])
+
+    def test_timeout_never_replays(self):
+        self.send.side_effect = TimeoutError()
+        with self.assertRaises(TimeoutError):
+            self.check_claim()
+        self.check_claim()
+        self.send.assert_called_once()
+
+    def test_protect_busy_stopped_changed_and_sweep(self):
+        for changes in (dict(intentionallyStopped=True),dict(terminalActive=True),dict(pendingWorkCount=1),
+                        dict(resumeToken='other'),dict(runtime='agy-managed'),dict(needsAttention=True),
+                        dict(inProgressWorkCount=2),dict(restoreOutcome='fresh')):
+            with patch.dict(self.row,changes):
+                self.check_claim()
+        with patch.dict(self.status['activityState'],activity='working'):
+            self.check_claim()
+        with patch.dict(self.status['typingGuard'],heldCount=1):
+            self.check_claim()
+        with patch.dict(self.task,state='cancel_requested'):
+            self.check_claim()
+        for changes in (dict(state='done'),dict(blockedOn='human'),dict(body='changed'),
+                        dict(claimedAt=self.row['sessionStartedAt'])):
+            self.check_claim(**changes)
+        self.send.assert_not_called()
+
+    def test_no_draft_or_old_interrupt(self):
+        original = self.screen
+        for screen in (original.replace('Ask Codex to do anything','draft'),original.replace('■',''),
+                       original+'\n• Working (esc to interrupt)',original+'\n• Done\n────\n› Ask Codex to do anything\n────'):
+            self.screen = screen
+            self.check_claim()
+        self.send.assert_not_called()
+
+    def test_only_same_login_window(self):
+        for changes in (dict(done=False),dict(boot=1),dict(finished=time.time()-181),dict(launches={})):
+            self.path.write_text(json.dumps(dict(self.data,**changes)))
+            self.check_claim()
+        self.send.assert_not_called()
+
+    def test_manager_verifies_original_queue_before_resume(self):
+        from team_manager import Manager, team_policy
+        self.rig.address.return_value = self.seat
+        manager = Manager(self.store,self.rig)
+        key = self.item['qitemId']
+        self.task.update(name='team-abc',attempt=3,verification_round=2,sent=[key],route='team')
+        self.item.update(sourceSession='dashboard@external',tags=[team_policy.TAG],body='{}')
+        with patch.object(boot.tm,'receipt',return_value=self.item), \
+                patch.object(team_policy,'work',return_value={}), patch.object(boot.tm,'enqueue') as enqueue:
+            with patch.dict(self.item,body='{"changed":true}'),self.assertRaises(ValueError):
+                manager.exchange(self.task,'build','build')
+            self.send.assert_not_called()
+            self.assertEqual(manager.exchange(self.task,'build','build'),(self.task,None))
+            self.send.assert_called_once()
+            enqueue.assert_not_called()
