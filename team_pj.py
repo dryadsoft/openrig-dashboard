@@ -45,6 +45,7 @@ def help_text(client, verified):
             '$pj pending · 선택 프로젝트 승인 대기',
             '$pj review <id> · 승인 질문 다시 열기',
             '  질문 확인 후 5분 안에 승인 또는 거절 입력',
+            '$pj repair <id> · 검증 결함 로컬 수정 및 재검증 승인',
             '$pj retry <id> · 보류된 검증 재개',
             '$pj retry <id> environment · 환경 복구 후 재검증',
         ])
@@ -268,6 +269,12 @@ def handle(store, session, turn, prompt, *, client='codex', verified=False):
         return prefix+listing(choices,current,page,'$' if client=='codex' else '/')
 
     arg = (command.group(1) or '').strip() if command else (implicit or text)
+    if verified and arg.startswith('repair '):
+        import team_recovery
+        key = arg[7:].strip()
+        tm.require(re.fullmatch('[a-f0-9]{16}',key),'$pj repair <id> 형식으로 입력하세요.')
+        child = team_recovery.request_repair(store,key,token,paths)
+        return '검증 후속 수정 · '+child['id']+' · '+child['state']+'\n'+child['project']
     if verified and arg.startswith('retry '):
         key,_,mode = arg[6:].strip().partition(' ')
         tm.require(mode in ('','environment'),'retry <id> 또는 retry <id> environment')

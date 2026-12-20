@@ -19,6 +19,7 @@ import team_advisors
 import team_tools
 import team_seats
 import team_policy
+import team_recovery
 from team_policy import queue_id
 import team_lessons
 import team_workspace
@@ -206,7 +207,7 @@ class Ledger:
                 team_lessons.used(self.db,new['lesson_context'].get(role,[]))
         return new
 
-    def request(self, project, event, text, parent=None, *, approved=None, from_prompt=False, client='codex', implementation=False, linked=None):
+    def request(self, project, event, text, parent=None, *, approved=None, from_prompt=False, client='codex', implementation=False, linked=None, repair=None):
         require(event.strip() and text.strip(), '요청 ID와 내용이 필요합니다')
         project = projects.resolve(project)
         require(project in projects.load()[1], 'P 메뉴에서 프로젝트를 먼저 등록하세요')
@@ -214,6 +215,11 @@ class Ledger:
         if parent:
             require(self.get(parent)['project'] == project, '후속 작업 프로젝트 불일치')
         fields = dict(event=event, request=text, project=project, parent=parent)
+        if repair:
+            require(parent and from_prompt and client=='codex' and not (linked or approved or implementation)
+                    and repair==team_recovery.repair_context(self,self.get(parent)),
+                    '검증 수정 대상 확인 필요')
+            fields.update(repair_context=repair,auto_assign=True)
         if linked:
             source = self.get(linked)
             session = re.match(r'^pj-[0-9a-f]{64}-',event)
@@ -304,7 +310,7 @@ class Ledger:
         return self.save(snapshot,'accepted',state='waiting')
 
     def candidates(self, task):
-        if (task.get('linked_task') or task.get('operations') or task.get('delivery')
+        if (task.get('repair_context') or task.get('linked_task') or task.get('operations') or task.get('delivery')
                 or not re.search(r'검증|검사|테스트|재확인|\b(?:verify|verification|validate|test|qa)\b',
                                  task['request'], re.I)):
             return {}
@@ -316,6 +322,8 @@ class Ledger:
                 and re.fullmatch('[a-f0-9]{64}',row.get('frozen') or '')}
 
     def verification_source(self, task):
+        if task.get('repair_context'):
+            return team_recovery.check_parent(self,task)
         criteria = task['criteria']
         marker = 'verify-candidate:'
         jobs = str(self.root/'jobs')+'/'
@@ -374,7 +382,10 @@ class Ledger:
             require(t.get('ops_digest')==digest and t.get('ops_attempt')==t['attempt'] and
                     t.get('ops_approved'),'추가 검사 증거 누락')
         if verdict=='reject':
-            return self.save(t, 'reject', state='dispatch', feedback=reason,
+            failed = team_recovery.failures(t) if t.get('evidence') else {}
+            failure = team_recovery.signature(t) if failed else None
+            return self.save(t, 'reject', state='dispatch', feedback=reason,last_failure=failure,
+                             fix_checks=sorted(failed),
                              result=None, qa_retry=None, qa_after=None, review_round=None,
                              verification_round=None,verification_report=None,attempt=t['attempt']+1)
         require(verdict=='approve' and team_workspace.digest(self.cwd(t))==digest,
@@ -513,6 +524,14 @@ class Manager:
         # Only terminal verification holds. A resumable verdict keeps its reservation.
         report = owner.get('verification_report') or {}
         devices = {'android-emulator','ios-simulator'}.intersection(owner.get('resources',[]))
+        if (waiting.get('repair_context') and waiting['parent']==owner['id']
+                and devices.intersection(waiting.get('resources',[]))):
+            team_recovery.check_parent(self.store,waiting)
+            if (team_validation_busy(self.store.cwd(owner)) or not self.rig.devices_idle(owner['name'])):
+                return owner
+            return self.store.save(owner,'release_devices',error=owner['error'],
+                                   resources=[r for r in owner['resources'] if r not in devices],
+                                   released_devices=sorted(devices))
         if (not devices.intersection(waiting.get('resources',[]))
                 or owner['state']!='interrupted' or owner.get('phase')!='build'
                 or not owner.get('unattended') or owner.get('route')!='team'
@@ -558,6 +577,13 @@ class Manager:
             require(t['project'] in projects.load()[1] and self.rig.status(name)=='ready',
                     '검증 환경 준비 대상 확인 필요')
             return team_validation.start_worker(s,t)
+        if unattended and state=='interrupted' and t.get('dependency_wait'):
+            import team_checks
+            if t['project'] not in projects.load()[1] or self.rig.status(name)!='ready':
+                return
+            if team_checks.node_preflight(s.cwd(t)).get('state') in ('local','shared'):
+                return self.retry_qa(t,t['dependency_wait'])
+            return
         if unattended and state=='interrupted' and t.get('qa_resume'):
             require(self.rig.status(name)=='ready','기존 팀 확인 필요')
             return self.retry_qa(t,t['qa_hold'],malformed=t.get('qa_format',False))
@@ -659,6 +685,9 @@ class Manager:
                             and team_routes.text(result['proof']),'Git 검토 근거 확인 필요')
                     return team_delivery.reviewed(s,t,subject=subject,reason=result['proof'],
                                                   proposals=master_note,git_checks=checks)
+                if t.get('repair_context'):
+                    require(result.get('route','team')=='team','검증 결함 수정에는 독립 팀이 필요합니다')
+                    team_recovery.check_parent(s,t)
                 if t.get('implementation_followup') or t.get('linked_task'):
                     require(result.get('route','team')=='team','분석 후속 구현에는 독립 팀 계획이 필요합니다')
                     if not t.get('auto_assign'):
@@ -682,7 +711,12 @@ class Manager:
                                   proposals=master_note)
                 scope,reason = team_routes.scope(result,t['request']) if t.get('routing')==1 else ({},'')
                 team_policy.validate_plan(result)
-                if t.get('auto_assign'):
+                if t.get('repair_context'):
+                    context = t['repair_context']
+                    for field in ('checks','resources'):
+                        result[field] = sorted(set(result[field]+context[field]))
+                    result['risk'] = max(result['risk'],context['risk'],key=('low','normal','high').index)
+                if t.get('auto_assign') and not t.get('repair_context'):
                     result.pop('recommend',None)
                 return s.plan(t['id'],master_note=master_note,scope=scope,escalation=reason,**result)
             return
@@ -707,7 +741,13 @@ class Manager:
             if t.get('candidate_hold'):
                 return
             if unattended:
-                s.verification_source(t)
+                try:
+                    s.verification_source(t)
+                except (ValueError,localrig.Notice) as exc:
+                    if not t.get('repair_context'):
+                        raise
+                    return s.save(t,'candidate_hold',state='waiting',candidate_hold=True,
+                                  error='수정 후보 확인 보류 · '+str(exc)[:180])
             busy = [r for r in s.rows() if r['state'] in ACTIVE]
             require(all(s.get(d)['state']=='archived' for d in t['after']), '선행 작업 대기')
             if unattended and t.get('resources'):
@@ -748,8 +788,9 @@ class Manager:
                     if pin:
                         source = s.get(pin['id'])
                         team_workspace.transfer_candidate(s.cwd(source),cwd,source['baseline'],pin['digest'])
-                        t = s.save(t,'candidate_ready',verification_source=pin)
-                except (ValueError,OSError,team_workspace.WorkspaceError) as exc:
+                        if not t.get('repair_context'):
+                            t = s.save(t,'candidate_ready',verification_source=pin)
+                except (ValueError,OSError,team_workspace.WorkspaceError,localrig.Notice) as exc:
                     return s.save(t,'candidate_hold',state='waiting',candidate_hold=True,
                                   error='검증 후보 준비 보류 · '+str(exc)[:180])
             if t.get('operations') and not t.get('ops_prepared'):
@@ -1022,7 +1063,7 @@ class Manager:
         stage = 'build' if formal else 'checks'
         staged = formal and t['state']=='interrupted'
         return s.save(t,'retry_qa',state='interrupted' if staged else 'running',phase=stage,
-                      formal_staged=staged,qa_retry=retry,qa_after=None,
+                      formal_staged=staged,qa_retry=retry,qa_after=None,dependency_wait=None,
                       verification_round=retry['round'] if formal else t.get('verification_round'),
                       review_round=review_round,validation=None,qa_resume=False,qa_hold=None,qa_format=False,evidence={},result=None,
                       proposals=proposals,recommended={},feedback=feedback)
@@ -1052,7 +1093,10 @@ class Manager:
                 except Exception as exc:
                     answer = dict(status='unavailable',error=type(exc).__name__)
                 t=s.save(t,'consult_result',advice={**reserved,role:answer})
-            t=s.save(t,'dispatch',state='running',phase='job',evidence={},sent=[],proposals={},recommended={},
+            import team_checks
+            preflight = team_checks.node_preflight(cwd)
+            t=s.save(t,'dispatch',planning_dependencies=preflight.get('state'),state='running',
+                     phase='job',evidence={},sent=[],proposals={},recommended={},
                      assigned_at=t.get('assigned_at',time.time()),replan=t['attempt']>1)
         phase=t['phase']
         if phase=='checks':
@@ -1134,11 +1178,21 @@ class Manager:
             import team_validation
             if team_validation.formal_block(t):
                 return self.retry_qa(t,data['reason'],formal=True)
+            if team_recovery.dependency_block(t):
+                return s.save(t,'dependency_wait',state='interrupted',dependency_wait=data['reason'],
+                              error='Node 의존성 준비 대기 · 확인 후 동일 후보 자동 재검증')
             if team_policy.qa_blocked(t['evidence']):
                 if not t.get('qa_retry'):
                     return self.retry_qa(t,data['reason'])
                 return s.save(t,'qa_hold',state='interrupted',qa_hold=data['reason'],
                               error='QA 재검증 보류 · '+data['reason'][:160])
+            if team_recovery.failures(t):
+                if team_recovery.source(s,t):
+                    return s.save(t,'repair_required',state='interrupted',feedback=data['reason'],
+                                  repair_required=True,error='검증 전용 후보 · 결함 수정 승인 필요')
+                if t.get('last_failure')==team_recovery.signature(t):
+                    return s.save(t,'repeat_failure',state='interrupted',feedback=data['reason'],
+                                  repeated_failure=True,error='동일 후보·동일 실패 증거 반복 · 재작업 중단')
             if t['attempt']>=3:
                 return s.save(t,'reject',state='interrupted',feedback=data['reason'],
                               error='3회 반려 · 자동 재시도 중단')

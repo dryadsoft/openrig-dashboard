@@ -102,6 +102,12 @@ def snapshot(task, previous, now, labels, inventories=None, testers=None):
     elif state=='interrupted' and task.get('validation') in ('requested','running'):
         label = '격리 환경 준비 중'
         error = ''
+    elif state=='interrupted' and task.get('dependency_wait'):
+        label = 'Node 의존성 대기'
+    elif state=='interrupted' and task.get('repair_required'):
+        label = '결함 수정 승인 대기'
+    elif state=='interrupted' and task.get('repeated_failure'):
+        label = '동일 실패 반복 중단'
     elif state=='interrupted' and task.get('qa_hold') and not task.get('qa_resume'):
         label = 'QA 재검증 보류'
     elif task.get('qa_resume') and not error:
@@ -132,7 +138,9 @@ def summary(store, labels, now, inventories=None):
     previous = json.loads(sample[0]) if sample else old
     testers = lru_cache(maxsize=1)(team_activity.testing_parents)
     active, changes, tasks = {}, {}, {}
-    for task in store.rows():
+    rows = store.rows()
+    repairs = {r['parent']:r for r in rows if r.get('repair_context')}
+    for task in rows:
         if not task.get('chat_origin'):
             continue
         key = task['id']
@@ -140,7 +148,15 @@ def summary(store, labels, now, inventories=None):
             continue
         tasks[key] = task
         item = snapshot(task,previous.get(key),now,labels,inventories,testers)
-        if task['state'] not in FINISHED:
+        resolved = False
+        if key in repairs and task['state']=='interrupted':
+            item.update(label='검증 반려 · 후속 수정 연결',error='')
+            if repairs[key]['state']=='archived':
+                if key not in old:
+                    continue
+                resolved = True
+                item.update(label='후속 수정 완료')
+        if task['state'] not in FINISHED and not resolved:
             active[key] = item
         # Timing changes and short test runs belong in the digest, not a new alert.
         before = old.get(key,{})
@@ -214,11 +230,23 @@ def report(store, paths, labels, history=False):
                 break
         return '\n'.join(lines) or '진행 알림 기록 없음'
     lines = []
+    repairs = {r['parent']:r for r in store.rows() if r.get('repair_context')}
     for key,item in active.items():
         if key in visible:
             elapsed = max(0,int((now-item['since'])/60))
             lines.append(f"{project(visible[key])} · {key}\n  {item['label']} · 단계 경과 {elapsed}분")
-            if visible[key].get('error')=='공유 자원 대기' and visible[key]['state']=='waiting':
+            task = visible[key]
+            if task.get('repair_context'):
+                lines.append('  검증 원작업 · '+task['parent'])
+            if key in repairs:
+                child = repairs[key]
+                lines.append('  후속 수정 · '+child['id']+' · '+labels.get(child['state'],child['state']))
+                continue
+            if task.get('dependency_wait') and task['state']=='interrupted':
+                lines.append('  Node 의존성 확인 후 자동 재검증 · 자동 설치 없음')
+                if task.get('error','').startswith('Node 의존성'):
+                    continue
+            if task.get('error')=='공유 자원 대기' and task['state']=='waiting':
                 import team_manager
                 for owner in store.rows():
                     if owner['state'] not in team_manager.ACTIVE:
@@ -246,6 +274,17 @@ def report(store, paths, labels, history=False):
             if visible[key]['state']=='interrupted':
                 import team_validation
                 task = visible[key]
+                if task.get('phase')=='verdict' and task.get('feedback') and task.get('evidence'):
+                    import team_recovery
+                    import localrig
+                    try:
+                        context = team_recovery.repair_context(store,task)
+                    except (ValueError,KeyError,localrig.Notice):
+                        context = None
+                    if context:
+                        lines.append('  '+''.join(c for c in context['findings'] if c.isprintable())[:180])
+                        lines.append('  기존 후보 사본에서 결함 수정과 재검증을 승인하려면 같은 대화에서 입력하세요.')
+                        lines.append('  $pj repair '+key)
                 if team_validation.recovery_run(task) and task.get('validation') not in ('requested','running'):
                     lines.append('  '+(task.get('validation_reason') or '검증 환경 준비 필요'))
                     lines.append('  의존성 복제 · 필요한 가상 기기 부팅 · 실패 검사 재실행')
