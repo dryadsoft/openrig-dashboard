@@ -900,6 +900,9 @@ class Manager:
             return t,None
         row=receipt(key)
         data = team_policy.response(row,key,seat,team_policy.work(t,phase),allow_blocked=t.get('route') in ('doc','solo','contract'))
+        if isinstance(self.rig,Rig) and (row.get('state')=='pending' or key in t.get('pickup_alerts',{})):
+            import team_login
+            t = team_login.recover_pending(self.store,self.rig,t,role,row)
         if not data:
             self.resume_claim(t,name,role,row)
         if data:

@@ -1,4 +1,4 @@
-"""Login-only restoration. Never create tasks, bootstrap a new team or stop a seat."""
+"""Login and queue restoration. Never create tasks, bootstrap a new team or stop a seat."""
 from datetime import datetime
 import fcntl
 import json
@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 from contextlib import contextmanager
 import sys
+import subprocess
 import time
 
 import localrig
@@ -219,7 +220,7 @@ def main():
         sys.exit(1)
 
 
-def interrupted_prompt(seat):
+def idle_prompt(seat, *, interrupted=False):
     target = '=' + seat
     panes = localrig.run('tmux','list-panes','-s','-t',target,'-F',
                          '#{session_attached} #{pane_in_mode} #{pane_dead}')
@@ -229,9 +230,42 @@ def interrupted_prompt(seat):
     lines = [line.strip() for line in screen.splitlines() if line.strip()]
     prompt = max((i for i,line in enumerate(lines) if line.startswith('›')),default=-1)
     return (2 <= prompt < len(lines)-1 and lines[prompt]=='› Ask Codex to do anything'
-            and lines[prompt-2].startswith('■ Conversation interrupted')
+            and (not interrupted or lines[prompt-2].startswith('■ Conversation interrupted'))
             and set(lines[prompt-1])==set(lines[prompt+1])=={'─'}
             and 'esc to interrupt' not in screen.lower() and 'background terminal' not in screen.lower())
+
+
+def safe_prompt(store,task,item,row,*,interrupted):
+    key,seat = item['qitemId'],item['destinationSession']
+    if (row.get('runtime')!='codex' or row['canonicalSessionName']!=seat
+            or row.get('sessionStatus')!='running' or row.get('startupStatus')!='ready'
+            or row.get('intentionallyStopped') is not False or row.get('terminalActive') is not False
+            or row.get('needsAttention') is not False or row.get('arbitratedNeedsInput')
+            or (row.get('agentActivity') or {}).get('state') not in ('idle','unknown')
+            or row.get('heldReason') or row.get('inProgressWorkCount')!=int(interrupted)
+            or row.get('pendingWorkCount')!=int(not interrupted) or row.get('blockedWorkCount')!=0
+            or (row.get('identityVerdict') or {}).get('verdict')!='verified'
+            or not recovery.live_codex_identity(row,None)):
+        return False
+    status = localrig.rig('seat','status',seat)
+    activity = status.get('activityState') or {}
+    guard = status.get('typingGuard') or {}
+    if (guard.get('nodeId')!=row['nodeId'] or guard.get('pending') is not False
+            or guard.get('heldCount')!=0 or guard.get('effective') is not False
+            or (status.get('nativeInput') or {}).get('unresolved')!=[]
+            or activity.get('activity')!='idle-at-prompt' or activity.get('backgroundWork')
+            or (activity.get('needsInput') or {}).get('count')!=0
+            or localrig.rig('seat','held-messages',seat).get('total')!=0
+            or store.get(task['id'])['version']!=task['version']
+            or not idle_prompt(seat,interrupted=interrupted)):
+        return False
+    current = tm.receipt(key)
+    fields = ('state','pickup','tsCreated','claimedAt','tsUpdated','body','tags','sourceSession','destinationSession',
+              'blockedOn','handedOffTo','expiresAt','lastHeartbeat','lastNudgeAttempt')
+    if (any(current.get(k)!=item.get(k) for k in fields)
+            or not idle_prompt(seat,interrupted=interrupted)):
+        return False
+    return True
 
 
 def resume_claim(store, rig, task, name, role, item):
@@ -258,33 +292,7 @@ def resume_claim(store, rig, task, name, role, item):
     if (not token or token!=row.get('resumeToken') or row.get('restoreOutcome')!='resumed'
             or not timestamp_before(row.get('sessionStartedAt'),data['finished'])
             or timestamp_before(row.get('sessionStartedAt'),boot)
-            or row.get('runtime')!='codex' or row['canonicalSessionName']!=seat
-            or row.get('sessionStatus')!='running' or row.get('startupStatus')!='ready'
-            or row.get('intentionallyStopped') is not False or row.get('terminalActive') is not False
-            or row.get('needsAttention') is not False or row.get('arbitratedNeedsInput')
-            or (row.get('agentActivity') or {}).get('state') not in ('idle','unknown')
-            or row.get('heldReason') or row.get('inProgressWorkCount')!=1
-            or row.get('pendingWorkCount')!=0 or row.get('blockedWorkCount')!=0
-            or (row.get('identityVerdict') or {}).get('verdict')!='verified'
-            or not recovery.live_codex_identity(row,None)):
-        return
-    status = localrig.rig('seat','status',seat)
-    activity = status.get('activityState') or {}
-    guard = status.get('typingGuard') or {}
-    if (guard.get('nodeId')!=row['nodeId'] or guard.get('pending') is not False
-            or guard.get('heldCount')!=0 or guard.get('effective') is not False
-            or (status.get('nativeInput') or {}).get('unresolved')!=[]
-            or activity.get('activity')!='idle-at-prompt' or activity.get('backgroundWork')
-            or (activity.get('needsInput') or {}).get('count')!=0
-            or localrig.rig('seat','held-messages',seat).get('total')!=0
-            or store.get(task['id'])['version']!=task['version']
-            or not interrupted_prompt(seat)):
-        return
-    current = tm.receipt(key)
-    fields = ('state','claimedAt','tsUpdated','body','tags','sourceSession','destinationSession',
-              'blockedOn','handedOffTo','expiresAt','lastHeartbeat','lastNudgeAttempt')
-    if (any(current.get(k)!=item.get(k) for k in fields)
-            or not interrupted_prompt(seat)):
+            or not safe_prompt(store,task,item,row,interrupted=True)):
         return
     # A timeout can mean delivery succeeded. Never replay an uncertain send.
     record = dict(seat=seat,attempted=time.time(),confirmed=False)
@@ -296,6 +304,75 @@ def resume_claim(store, rig, task, name, role, item):
     localrig.run(localrig.RIG,'send',seat,message,'--wait-for-idle','1','--verify',timeout=12)
     record['confirmed'] = True
     write_json(path,data)
+
+
+PICKUP_DELAY = 180
+ACK_DELAY = 120
+
+
+def recover_pending(store,rig,task,role,item):
+    """Under manager.lock, after response validation. Never change queue ownership."""
+    key = item['qitemId']
+    alerts = dict(task.get('pickup_alerts',{}))
+    previous = alerts.get(key,{})
+    if item.get('state')!='pending':
+        if key in alerts:
+            del alerts[key]
+            return store.save(task,'pickup_end',pickup_alerts=alerts,error=task.get('error',''))
+        return task
+    if (not rig.unattended or not task.get('unattended') or os.getenv('OPENRIG_SESSION_NAME')
+            or task['state']!='running' or task.get('route')!='team'
+            or role not in ('build','review','qa') or key not in task.get('sent',[])
+            or key!=tm.queue_id(task,role) or (item.get('pickup') or {}).get('state')!='unclaimed'
+            or any(item.get(k) for k in ('claimedAt','blockedOn','handedOffTo','expiresAt','lastHeartbeat'))
+            or not timestamp_before(item.get('tsUpdated'),time.time()-PICKUP_DELAY)
+            or (item.get('lastNudgeAttempt') and not timestamp_before(
+                item['lastNudgeAttempt'],time.time()-PICKUP_DELAY))):
+        return task
+    seat,name = item['destinationSession'],task['name']
+    if seat!=rig.address(name,role) or task.get('members',{}).get(role)!=seat:
+        return task
+
+    def record(status,**fields):
+        entry = dict(role=role,status=status,seat=seat,**fields)
+        if entry==previous:
+            return task
+        alerts[key] = entry
+        return store.save(task,'pickup_'+status,pickup_alerts=alerts,error=task.get('error',''))
+
+    if previous.get('attempted'):
+        if time.time()-previous['attempted']>=ACK_DELAY:
+            return record('failed',attempted=previous['attempted'])
+        return task
+    lock = store.cwd(task)/'.production-loop'/'attribution.json.lock'
+    if os.path.lexists(lock):
+        return record('locked')
+    try:
+        state = rig._state(name)
+        if state.get('stop_intent') or state.get('restore_attempt') or role not in state['launched']:
+            return task
+        row = rig._inventory(name,state)[1][role]
+        if row.get('runtime')!='codex':
+            return task
+        if not safe_prompt(store,task,item,row,interrupted=False):
+            return record('waiting')
+        if os.path.lexists(lock):
+            return record('locked')
+    except (OSError,ValueError,KeyError,localrig.Notice,subprocess.SubprocessError):
+        return record('waiting')
+    # Persist before sending. A timeout does not prove non-delivery.
+    updated = record('retry',attempted=time.time())
+    message = (f'미인수 큐 복구 · {key} 원문과 상태를 확인하세요. 본인 담당 pending 항목인 경우에만 '
+               '기존 큐를 인수하고 원래 범위에서 진행하세요. 이미 인수했거나 완료된 작업은 반복하지 마세요. '
+               '새 큐를 만들거나 승인·잠금을 우회하지 마세요.')
+    try:
+        output = localrig.run(localrig.RIG,'send',seat,message,'--verify',timeout=12)
+        if 'unconfirmed' not in output.lower():
+            return updated
+    except (OSError,localrig.Notice,subprocess.SubprocessError):
+        pass
+    alerts = {**alerts,key:dict(alerts[key],status='uncertain')}
+    return store.save(updated,'pickup_uncertain',pickup_alerts=alerts,error=task.get('error',''))
 
 
 if __name__=='__main__':

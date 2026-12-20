@@ -140,6 +140,85 @@ class ClaimRecoveryTests(unittest.TestCase):
             context.start()
             self.addCleanup(context.stop)
 
+    def pending_fixture(self):
+        self.send.return_value = 'Verified: yes'
+        self.task.update(route='team',attempt=3,phase='build',name='team-abc',members={'build':self.seat})
+        key = boot.tm.queue_id(self.task,'build')
+        self.task['sent'] = [key]
+        self.item.update(qitemId=key,state='pending',claimedAt=None,pickup={'state':'unclaimed'})
+        self.row.update(inProgressWorkCount=0,pendingWorkCount=1)
+        self.rig.address.return_value = self.seat
+        self.store.cwd.return_value = self.store.root
+        def save(task,action,**changes):
+            self.assertEqual(json.loads(json.dumps(task)),self.task)
+            self.task = dict(task,**changes)
+            self.store.get.return_value = self.task
+            return json.loads(json.dumps(self.task))
+        self.store.save.side_effect = save
+        self.screen = self.screen.replace('■ Conversation interrupted','Blocked by hook')
+        return key
+
+    def pending(self,**changes):
+        with patch.object(boot.tm,'receipt',return_value=self.item):
+            return boot.recover_pending(self.store,self.rig,self.task,'build',dict(self.item,**changes))
+
+    def test_pending_lock_then_one_retry_and_clear(self):
+        key = self.pending_fixture()
+        lock = self.store.root/'.production-loop'/'attribution.json.lock'
+        lock.parent.mkdir()
+        lock.touch()
+        self.assertEqual(self.pending()['pickup_alerts'][key]['status'],'locked')
+        self.send.assert_not_called()
+        lock.unlink()
+        self.assertEqual(self.pending()['pickup_alerts'][key]['status'],'retry')
+        self.pending()
+        with patch.object(boot.time,'time',return_value=time.time()+130):
+            self.assertEqual(self.pending()['pickup_alerts'][key]['status'],'failed')
+        self.send.assert_called_once()
+        self.assertIn(key,self.send.call_args.args[3])
+        self.assertEqual(self.pending(state='in-progress')['pickup_alerts'],{})
+
+    def test_pending_does_not_replay_uncertain_send(self):
+        key = self.pending_fixture()
+        self.send.side_effect = TimeoutError()
+        self.assertEqual(self.pending()['pickup_alerts'][key]['status'],'uncertain')
+        self.pending()
+        self.send.assert_called_once()
+
+    def test_pending_manager_validates_payload_before_recovery(self):
+        key = self.pending_fixture()
+        manager = boot.tm.Manager(self.store,self.rig)
+        self.rig.address.return_value = self.seat
+        self.item.update(sourceSession='dashboard@external',tags=[boot.tm.team_policy.TAG],body='{}')
+        with patch.object(boot.tm,'receipt',return_value=self.item), \
+                patch.object(boot.tm.team_policy,'work',return_value={'task':'abc'}):
+            with self.assertRaises(ValueError):
+                manager.exchange(self.task,'build','build')
+            self.send.assert_not_called()
+            self.item['body'] = json.dumps({'task':'abc'})
+            self.send.return_value = 'Typed, unconfirmed'
+            task,result = manager.exchange(self.task,'build','build')
+            self.assertIsNone(result)
+            self.assertEqual(task['pickup_alerts'][key]['status'],'uncertain')
+            manager.exchange(task,'build','build')
+            self.send.assert_called_once()
+
+    def test_pending_preserves_active_work_and_rechecks_receipt(self):
+        self.pending_fixture()
+        self.pending(lastNudgeAttempt=boot.datetime.now().astimezone().isoformat())
+        self.pending(blockedOn='approval')
+        self.pending(pickup={'state':'claimed'})
+        self.pending(body='changed')
+        self.row['terminalActive'] = True
+        self.pending()
+        self.row['terminalActive'] = False
+        self.status['typingGuard']['pending'] = True
+        self.pending()
+        self.status['typingGuard']['pending'] = False
+        self.screen += ' esc to interrupt'
+        self.pending()
+        self.send.assert_not_called()
+
     def check_claim(self,**changes):
         with patch.object(boot.tm,'receipt',return_value=self.item):
             boot.resume_claim(self.store,self.rig,self.task,'team-abc','build',dict(self.item,**changes))

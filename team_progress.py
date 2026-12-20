@@ -4,6 +4,8 @@ import hashlib
 import json
 from pathlib import Path
 import time
+import sqlite3
+from contextlib import closing
 
 import team_activity
 import team_chat
@@ -13,6 +15,48 @@ INTERVAL = 300
 STALLED = 600
 FINISHED = {'archived','cancelled','duplicate'}
 PHASE = dict(job='팀 계획',build='구현',checks='리뷰·QA',summary='결과 취합',verdict='최종 판정')
+
+
+PICKUP = {'locked':('잠금 대기','Production Loop 잠금'),
+          'waiting':('인수 지연','좌석 안전 확인 대기'),
+          'retry':('복구 중','인수 재알림'),
+          'uncertain':('확인 필요','재알림 전송 미확인'),
+          'failed':('인수 실패','재알림 후 미인수')}
+
+
+def pickup_labels(task):
+    if task.get('state')!='running' or not task.get('pickup_alerts'):
+        return {}
+    from team_policy import queue_id
+    roles = {'build':('build',),'checks':('review','qa')}.get(task.get('phase'),())
+    result = {}
+    for role in roles:
+        key = queue_id(task,role)
+        alert = task['pickup_alerts'].get(key,{})
+        if alert.get('status') in PICKUP:
+            short,reason = PICKUP[alert['status']]
+            result[key] = (alert['seat'],short,role.upper()+' '+reason)
+    return result
+
+
+def pickup_display(jobs,db_path):
+    pending = {q['qitemId']:q['destinationSession'] for q in jobs
+               if q.get('state')=='pending' and q.get('sourceSession')=='dashboard@external'
+               and q.get('qitemId','').startswith('qitem-')}
+    if not pending or not db_path.is_file():
+        return {}
+    result = {}
+    try:
+        with closing(sqlite3.connect(db_path.as_uri()+'?mode=ro',uri=True,timeout=0.03)) as db:
+            for task_id in {key.split('-')[1] for key in pending}:
+                row = db.execute('SELECT data FROM tasks WHERE id=?',(task_id,)).fetchone()
+                if row:
+                    for key,(seat,label,_) in pickup_labels(json.loads(row[0])).items():
+                        if pending.get(key)==seat:
+                            result[seat] = (label,4)
+    except (OSError,sqlite3.Error,ValueError,KeyError,TypeError):
+        return {}
+    return result
 
 
 def project(task):
@@ -72,6 +116,9 @@ def snapshot(task, previous, now, labels, inventories=None, testers=None):
         label += ' · 검사 실행 중'
     elif now-(activity or since)>=STALLED:
         label += ' 정체 의심'
+    alerts = pickup_labels(task)
+    if alerts:
+        label = ' / '.join(entry[2] for entry in alerts.values())+' · '+label
     # Never persist or display raw worker text in a terminal notification.
     if error=='필수 검사 목록 불일치':
         label += ' · 검사 목록 불일치'
@@ -121,7 +168,7 @@ def notify(store, seat, labels, inventories=None):
     items = {**changes,**active}
     def priority(key):
         item = items[key]
-        warning = item['error'] or any(s in item['label'] for s in ('대기','보류','정체'))
+        warning = item['error'] or any(s in item['label'] for s in ('대기','보류','정체','잠금','미인수','재알림'))
         return (key not in changes,not warning)
     ordered = sorted(items,key=priority)
     # A second task for the same app must not hide a linked server on narrow terminals.

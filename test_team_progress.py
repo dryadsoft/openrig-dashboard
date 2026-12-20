@@ -28,6 +28,24 @@ class Progress(unittest.TestCase):
             self.display.assert_called_once()
             return self.display.call_args.args[1]
 
+    def test_pickup_warning_and_dashboard_require_current_pending_item(self):
+        task = self.tasks[0]
+        key = tm.queue_id(task,'build')
+        seat = 'dev-build@team-'+task['id']
+        task['pickup_alerts'] = {key:dict(seat=seat,status='locked')}
+        self.assertIn('Production Loop 잠금',self.tick(1000))
+        task['pickup_alerts'][key]['status'] = 'retry'
+        self.assertIn('재알림',self.tick(1020))
+        self.assertIsNone(self.tick(1040))
+        self.store.save(task,'fixture')
+        job = dict(state='pending',qitemId=key,destinationSession=seat,sourceSession='dashboard@external')
+        path = self.store.home/'tasks.sqlite'
+        self.assertEqual(progress.pickup_display([job],path)[seat][0],'복구 중')
+        self.assertFalse(progress.pickup_display([dict(job,state='done')],path))
+        self.assertFalse(progress.pickup_display([dict(job,destinationSession='other')],path))
+        task['attempt'] += 1
+        self.assertNotIn('재알림',self.tick(1060))
+
     def test_interval_restart_stall_rework_and_idle(self):
         self.assertIn('구현',self.tick(1000))
         self.assertIsNone(self.tick(1299))

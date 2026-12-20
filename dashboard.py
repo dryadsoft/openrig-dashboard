@@ -96,6 +96,13 @@ def snapshot(on_wait=None):
     visible=active | {display_address(k,r) for k,r in seats.items() if k[0].startswith('team-')}
     jobs=[q for q in policy.queue(on_wait=on_wait) if {q['sourceSession'],q['destinationSession']} & visible]
     display_states(seats,jobs,on_wait)
+    if jobs:
+        import team_progress
+        alerts = team_progress.pickup_display(jobs,Path.home()/'.local/state/openrig-dashboard/teams/master/tasks.sqlite')
+        for row in seats.values():
+            seat = row.get('canonicalSessionName')
+            if seat in alerts and row.get('_display',('',))[0] in ('대기','확인 중'):
+                row['_display'] = alerts[seat]
     keys,leaders,roster,addresses=order,roles,seats,active
     try: stats=resources(on_wait)
     except (OSError,ValueError,subprocess.SubprocessError): stats={}

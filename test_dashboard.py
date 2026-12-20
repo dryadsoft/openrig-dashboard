@@ -22,6 +22,22 @@ class Tests(unittest.TestCase):
         with patch.object(p,'fleet',return_value=self.rows),patch.object(p,'load_roles',return_value={}),patch.object(p,'queue',return_value=[]),patch.object(d,'resources',return_value={}):
             d.snapshot()
 
+    def test_pickup_display_preserves_work_and_approval(self):
+        row=self.rows[('starter','dev.qa')]
+        seat=row['canonicalSessionName']
+        job=dict(sourceSession='dashboard@external',destinationSession=seat)
+        with patch.object(p,'fleet',return_value=self.rows),patch.object(p,'load_roles',return_value={}), \
+                patch.object(p,'queue',return_value=[job]),patch.object(d,'resources',return_value={}), \
+                patch('team_progress.pickup_display',return_value={seat:('복구 중',4)}):
+            d.snapshot()
+            self.assertEqual(row['_display'][0],'복구 중')
+            row['activity']='working'
+            d.snapshot()
+            self.assertEqual(row['_display'][0],'작업 중')
+            row['needsAttention']=True
+            d.snapshot()
+            self.assertEqual(row['_display'][0],'확인 필요')
+
     def test_local(self):
         with patch.object(p,'rig',return_value=[dict(id='other',selected=True)]):
             with self.assertRaises(p.Notice): p.fleet()
