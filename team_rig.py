@@ -326,6 +326,31 @@ class Rig:
                 return False
         return True
 
+    def devices_idle(self, name):
+        """Check work ownership without detaching an idle Herdr viewer."""
+        state = self._state(name)
+        group, rows = self._inventory(name,state)
+        if (not group or group['lifecycleState']!='running' or state.get('stop_intent')
+                or state.get('restore_attempt') or set(rows)!={'lead','build','review','qa'}):
+            return False
+        seats = {self.address(name,role) for role in rows}
+        if any(seats.intersection((q.get('sourceSession'),q.get('destinationSession')))
+               for q in localrig.queue()):
+            return False
+        for row in rows.values():
+            activity = row.get('activityState') or {}
+            identity = row.get('identityVerdict') or {}
+            if (row.get('runtime')!='codex' or row.get('sessionStatus')!='running'
+                    or row.get('startupStatus')!='ready' or identity.get('verdict')!='verified'
+                    or row.get('needsAttention') is not False or row.get('terminalActive') is not False
+                    or activity.get('activity')!='idle-at-prompt' or activity.get('backgroundWork')
+                    or (activity.get('needsInput') or {}).get('count')!=0
+                    or any(row.get(k)!=0 for k in ('assignedWorkCount','inProgressWorkCount',
+                                                   'pendingWorkCount','blockedWorkCount'))):
+                return False
+            check_children(identity['evidence']['observedPid'])
+        return True
+
     def _safe_stop(self, name, state):
         rig, rows = self._inventory(name, state)
         require(rig and (rig['lifecycleState'] == 'running' or self._intentional_partial(rig, rows, state)),

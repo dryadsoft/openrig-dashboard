@@ -533,3 +533,38 @@ class VerificationRecovery(unittest.TestCase):
         self.assertEqual(new['node_preflight'],dict(state='unverified'))
         self.assertNotIn('read_only_dependencies',new['qa_retry'])
         self.assertEqual(tm.team_policy.work(task,'review')['node_preflight']['state'],'shared')
+
+
+class DeviceReservationTests(unittest.TestCase):
+    def test_only_verified_idle_hold_releases_device_resources(self):
+        from unittest.mock import Mock
+        rig = Mock(unattended=True)
+        rig.address.return_value='builder'
+        store = Mock()
+        manager = tm.Manager(store,rig)
+        proof = dict(status='FAIL',digest='abc',proof='failed test')
+        owner = dict(id='x',name='team-x',attempt=3,state='interrupted',phase='build',
+                     resources=['ios-simulator','other'],route='team',unattended=True,
+                     verification_round=2,frozen='abc',verification_report=proof,
+                     sent=['qitem-x-3-v2-build'],members={'build':'builder'},error='FAIL')
+        waiting = dict(resources=['ios-simulator'])
+        with patch.object(tm,'receipt'),patch.object(tm.team_policy,'work'), \
+                patch.object(tm.team_policy,'response',return_value=proof) as result, \
+                patch.object(tm,'team_validation_busy',return_value=False) as busy:
+            for change in (dict(state='running'),dict(phase='verdict'),dict(qa_resume=True),
+                           dict(formal_staged=True),dict(validation='running'),dict(frozen='different'),
+                           dict(sent=[]),dict(verification_report=None)):
+                manager.release_devices(dict(owner,**change),waiting)
+            rig.devices_idle.return_value=False
+            manager.release_devices(owner,waiting)
+            rig.devices_idle.return_value=True
+            busy.return_value=True
+            manager.release_devices(owner,waiting)
+            busy.return_value=False
+            result.return_value=dict(proof,digest='different')
+            manager.release_devices(owner,waiting)
+            store.save.assert_not_called()
+            result.return_value=proof
+            manager.release_devices(owner,waiting)
+            store.save.assert_called_once_with(owner,'release_devices',error='FAIL',
+                                                resources=['other'],released_devices=['ios-simulator'])

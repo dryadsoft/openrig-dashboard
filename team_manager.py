@@ -469,6 +469,32 @@ class Manager:
             fields.update(lesson_binding=signature,lesson_version=version)
         return self.store.save(t,'lesson_snapshot',**fields)
 
+    def release_devices(self, owner, waiting):
+        # Only terminal verification holds. A resumable verdict keeps its reservation.
+        report = owner.get('verification_report') or {}
+        devices = {'android-emulator','ios-simulator'}.intersection(owner.get('resources',[]))
+        if (not devices.intersection(waiting.get('resources',[]))
+                or owner['state']!='interrupted' or owner.get('phase')!='build'
+                or not owner.get('unattended') or owner.get('route')!='team'
+                or not owner.get('verification_round') or not owner.get('frozen')
+                or owner.get('formal_staged') or owner.get('qa_resume') or owner.get('qa_hold')
+                or owner.get('validation') in ('requested','running')
+                or report.get('status') not in ('FAIL','BLOCKED')
+                or report.get('digest')!=owner['frozen']):
+            return owner
+        key = queue_id(owner,'build')
+        if (owner.get('sent',[])[-1:]!=[key] or owner['name']!='team-'+owner['id']
+                or owner['members']['build']!=self.rig.address(owner['name'],'build')):
+            return owner
+        result = team_policy.response(receipt(key),key,owner['members']['build'],team_policy.work(owner,'build'))
+        if (not result or result.get('status')!=report['status'] or result.get('digest')!=owner['frozen']
+                or result.get('proof','')[:3000]!=report.get('proof')
+                or team_validation_busy(self.store.cwd(owner)) or not self.rig.devices_idle(owner['name'])):
+            return owner
+        return self.store.save(owner,'release_devices',error=owner['error'],
+                               resources=[r for r in owner['resources'] if r not in devices],
+                               released_devices=sorted(devices))
+
     def advance(self, t):
         s, name, state = self.store, t['name'], t['state']
         unattended = getattr(self.rig,'unattended',False)
@@ -639,6 +665,13 @@ class Manager:
         if state=='waiting':
             busy = [r for r in s.rows() if r['state'] in ACTIVE]
             require(all(s.get(d)['state']=='archived' for d in t['after']), '선행 작업 대기')
+            if unattended and t.get('resources'):
+                for i,owner in enumerate(busy):
+                    try:
+                        busy[i] = self.release_devices(owner,t)
+                    except (OSError,KeyError,ValueError,localrig.Notice,subprocess.SubprocessError):
+                        # Unknown ownership or activity keeps the original reservation.
+                        continue
             require(not any(set(r['resources']) & set(t['resources']) for r in busy), '공유 자원 대기')
             selected = team_profiles.choose(s.home,t['project'],t['category'],t['risk'],
                 task_id=t['id'],checks=t['checks'],seats={r:Rig(s.root/'rigs').address(name,r)

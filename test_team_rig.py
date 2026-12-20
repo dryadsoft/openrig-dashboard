@@ -235,3 +235,28 @@ class TeamRigTests(unittest.TestCase):
             with self.assertRaisesRegex(localrig.Notice,'작업 변경'):
                 self.rig.stop(self.name)
             self.assertEqual([call.args[0] for call in cli.call_args_list],['launch'])
+
+
+class DeviceIdleTests(unittest.TestCase):
+    def test_queue_activity_and_child_protection(self):
+        rig=Rig(Path('/tmp'))
+        row=dict(runtime='codex',sessionStatus='running',startupStatus='ready',needsAttention=False,
+                 terminalActive=False,assignedWorkCount=0,inProgressWorkCount=0,pendingWorkCount=0,
+                 blockedWorkCount=0,activityState=dict(activity='idle-at-prompt',needsInput=dict(count=0)),
+                 identityVerdict=dict(verdict='verified',evidence=dict(observedPid=123)))
+        rows=dict.fromkeys(('lead','build','review','qa'),row)
+        name='team-1111111111111111'
+        with patch.object(rig,'_state',return_value={}),patch.object(rig,'_inventory',
+                return_value=({'lifecycleState':'running'},rows)),patch.object(localrig,'queue',
+                return_value=[]) as queue,patch('team_rig.check_children') as children:
+            self.assertTrue(rig.devices_idle(name))
+            for change in (dict(activityState={}),dict(inProgressWorkCount=1),dict(terminalActive=True),
+                           dict(needsAttention=True),dict(sessionStatus='lost')):
+                with patch.dict(row,change):
+                    self.assertFalse(rig.devices_idle(name))
+            queue.return_value=[dict(sourceSession='dev-build@'+name)]
+            self.assertFalse(rig.devices_idle(name))
+            queue.return_value=[]
+            children.side_effect=ValueError('busy')
+            with self.assertRaises(ValueError):
+                rig.devices_idle(name)

@@ -171,6 +171,18 @@ def report(store, paths, labels, history=False):
         if key in visible:
             elapsed = max(0,int((now-item['since'])/60))
             lines.append(f"{project(visible[key])} · {key}\n  {item['label']} · 단계 경과 {elapsed}분")
+            if visible[key].get('error')=='공유 자원 대기' and visible[key]['state']=='waiting':
+                import team_manager
+                for owner in store.rows():
+                    if owner['state'] not in team_manager.ACTIVE:
+                        continue
+                    shared = sorted(set(owner.get('resources',[])).intersection(visible[key]['resources']))
+                    if shared:
+                        names = ', '.join(''.join(c for c in r if c.isprintable())[:60] for r in shared)
+                        lines.append(f"  공유 자원 대기 · {names} · 점유 작업 {owner['id']}")
+                continue
+            if visible[key].get('released_devices'):
+                lines.append('  기기 예약 반납 · '+', '.join(visible[key]['released_devices']))
             if item['error'] or '보류' in item['label'] or item['label']=='승인 대기':
                 lines.append('  🔴 확인 필요')
             elif '정체 의심' in item['label']:

@@ -137,3 +137,10 @@ class Progress(unittest.TestCase):
         after = progress.snapshot(t,before,1002,tm.LABEL)
         self.assertIn('큐 접수 확인',after['label'])
         self.assertNotEqual(before['key'],after['key'])
+
+
+    def test_resource_owner(self):
+        self.tasks[0].update(state='waiting',resources=['ios-simulator'],error='공유 자원 대기')
+        self.tasks.append(dict(id='1234567890123456',state='interrupted',resources=['ios-simulator']))
+        text=progress.report(self.store,['/demo/app-factory'],tm.LABEL)
+        self.assertIn('ios-simulator · 점유 작업 1234567890123456',text)
