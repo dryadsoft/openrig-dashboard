@@ -141,3 +141,16 @@ class PanelTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class EmptyProposalTests(unittest.TestCase):
+    def test_empty_git_scope_does_not_hide_next_dialog(self):
+        from unittest.mock import Mock,patch
+        import team_delivery,team_panel
+        ledger=Mock()
+        ledger.rows.return_value=[dict(id='old',state='git_proposed'),dict(id='new',state='intake')]
+        with patch.object(team_panel,'respond',side_effect=[team_delivery.EmptyScope('empty'),'next']):
+            self.assertEqual(team_panel.pending_dialog(Mock(),Mock(),ledger),'next')
+        with patch.object(team_panel,'respond',side_effect=ValueError('unsafe')):
+            with self.assertRaisesRegex(ValueError,'unsafe'):
+                team_panel.pending_dialog(Mock(),Mock(),ledger)

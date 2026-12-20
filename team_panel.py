@@ -303,7 +303,11 @@ def pending_dialog(ui,win,ledger=None):
         key = (task['id'],task.get('version'))
         if key not in seen and not task.get('chat_origin') and not task.get('declined') and needs_reply(task):
             seen.add(key)
-            return respond(ui,win,ledger,task)
+            try:
+                return respond(ui,win,ledger,task)
+            except team_delivery.EmptyScope:
+                # Only skip automatic prompts. Manual review still explains the empty scope.
+                continue
 
 
 def project_chat(ui,win,ledger):

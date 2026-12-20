@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import subprocess
 
-from team_delivery import git, repository, require
+from team_delivery import EmptyScope, git, repository, require
 
 UNSAFE = re.compile(r'(?i)(^|/)(?:\.env(?:\.|$)|\.npmrc$|\.netrc$|id_(?:rsa|ed25519)|credentials|'
                     r'node_modules/|dist/|build/|\.git(?:/|modules$)|\.DS_Store$)|'
@@ -44,7 +44,8 @@ def collect(root, path, action, repos):
     require(Path(git(path,'rev-parse','--show-toplevel')).resolve()==path,'저장소 경로 확인 필요')
     status = git(path,'status','--porcelain=v1','-z','--no-renames','-uall','--ignore-submodules=none')
     changes = {line[3:]:line[:2] for line in status.split('\0')[:-1]}
-    require(changes,'변경 파일 없음 · 기존 커밋은 푸시로 따로 요청하세요')
+    if not changes:
+        raise EmptyScope('변경 파일 없음 · 기존 커밋은 푸시로 따로 요청하세요')
     for name in changes:
         require(name.isprintable() and not Path(name).is_absolute() and '..' not in Path(name).parts,
                 '파일 경로 직접 확인 필요')

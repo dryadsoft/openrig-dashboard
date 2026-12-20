@@ -52,6 +52,10 @@ def git(project, *args):
     return result.stdout.decode().rstrip('\n')
 
 
+class EmptyScope(ValueError):
+    """A previous Git request has no current files to approve."""
+
+
 def require(ok, message):
     if not ok:
         raise ValueError(message)
@@ -80,7 +84,9 @@ def repository(project, action):
     result = dict(action=action,branch=branch,head=head)
     if action in ('commit','commit-push'):
         names = git(project,'diff','--cached','--no-renames','--name-only','-z','HEAD','--').split('\0')[:-1]
-        require(names and all(n.isprintable() for n in names),'스테이징된 파일을 확인하세요')
+        if not names:
+            raise EmptyScope('스테이징된 파일을 확인하세요')
+        require(all(n.isprintable() for n in names),'스테이징된 파일을 확인하세요')
         require(not any(re.search(r'(?i)(^|/)(\.env($|\.)|id_rsa|credentials)|\.(pem|key|p12)$',n)
                         for n in names),'민감 파일 포함 가능성 · 직접 검토 필요')
         git(project,'diff','--cached','--check','HEAD','--')
