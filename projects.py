@@ -1,4 +1,4 @@
-"""Machine-local project choices for Dashboard assignments."""
+"""Machine-local Dashboard project directory."""
 from copy import deepcopy
 import fcntl
 import json
@@ -30,13 +30,6 @@ def resolve(value):
 def check_folder(selected):
     if resolve(selected) != selected:
         raise Notice('프로젝트 경로가 변경되었습니다 · P로 다시 선택하세요')
-
-
-def task(selected, body):
-    if selected is None:
-        return body
-    check_folder(selected)
-    return f'프로젝트 경로: {selected}\n작업 요청: {body}'
 
 
 COLORS = ('yellow', 'cyan', 'green', 'blue', 'magenta', 'red', 'white', 'gray', 'black', 'terminal')

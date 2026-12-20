@@ -236,7 +236,7 @@ def quiescent():
         name = Path(line.strip().removesuffix(" (deleted)")).name
         require(not re.fullmatch(r"(?:agy(?:\.\d+\.old)?|antigravity)", name), "실행 중인 AGY 프로세스가 있습니다")
     localrig.local_only()
-    for row in recovery.roster(None).values():
+    for row in recovery.roster(None, all_local=True).values():
         if row.get("runtime") not in runtime_agy.RUNTIMES:
             continue
         require(row.get("sessionStatus") == "exited" and row.get("intentionallyStopped") is True

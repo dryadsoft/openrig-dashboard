@@ -28,7 +28,7 @@ def rows():
         if delay:
             time.sleep(delay)
         try:
-            return json.loads(output("rig", "ps", "--nodes", "-A", "--full", "--json"))
+            return localrig.managed_nodes(json.loads(output("rig", "ps", "--nodes", "-A", "--full", "--json")))
         except RuntimeError as exc:
             if str(exc) not in ("timeout", "request_timeout", "daemon_timeout") or delay == 5:
                 raise
@@ -187,7 +187,7 @@ def show_missing(separate=False):
     if not missing and not separate:
         return [f"실행 중인 {len(live)}개 좌석이 모두 Agents에 표시됩니다."]
     opened = {}
-    for seat in sorted(missing - panels.keys(), key=lambda s:(s!="orch-master@team-master",s)):
+    for seat in sorted(missing - panels.keys()):
         print(f"{seat} 연결 중", flush=True)
         opened[seat] = open_viewer(seat, live[seat]["runtime"])
     deadline = time.monotonic() + 8

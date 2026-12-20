@@ -309,7 +309,7 @@ def refresh_launcher(root):
         _write_launcher(root,status(root)['active'])
 
 
-def stage(root, requested, launcher=True):
+def stage(root, requested):
     source = None
     if requested:
         requested = version(requested)
@@ -336,8 +336,6 @@ def stage(root, requested, launcher=True):
                     receipts.mkdir(exist_ok=True)
                     atomic_write(receipts / f"{requested}.json", json.dumps(hashes), 0o600)
                 os.rename(package, destination)
-        if not launcher:
-            return
         bindir = root / "bin"
         bindir.mkdir(exist_ok=True)
         if (bindir/'codex').exists() or (bindir/'codex').is_symlink():
@@ -365,9 +363,6 @@ def switch(root, requested=None, expected=None):
             raise ValueError("Requested release has not been staged")
         verify_staged(root, target)
         if target != state["active"]:
-            if root == ROOT:
-                import runtime_compat
-                runtime_compat.guard_switch(target)
             updated = {"active": target, "previous": state["active"]}
             change = target=='0.179.0' or state['active']=='0.179.0'
             if change:
@@ -389,8 +384,7 @@ def main():
         actions.add_parser(name)
     args = parser.parse_args()
     if args.action == "stage":
-        import runtime_compat
-        stage(ROOT, args.version, launcher=not runtime_compat.managed())
+        stage(ROOT, args.version)
     elif args.action == "activate":
         switch(ROOT, args.version)
     elif args.action == "rollback":

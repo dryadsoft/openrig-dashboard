@@ -11,20 +11,21 @@ import linux_host as host
 
 
 class LinuxIdleTests(unittest.TestCase):
-    def test_dashboard_generation_is_managed_separately(self):
-        name = "team-" + "a"*16
+    def test_skip_archived_owners_but_not_reused_names(self):
         lead = dict(rigName="research", rigId="other", canonicalSessionName="lead@research")
-        master = dict(rigName="team-master", rigId="m", canonicalSessionName="orch-master@team-master")
-        build = dict(rigName=name, rigId="new", canonicalSessionName=None)
+        old = dict(rigName="retired", rigId="old", canonicalSessionName="lead@retired")
+        build = dict(rigName="retired", rigId="old", canonicalSessionName=None)
         with tempfile.TemporaryDirectory() as tmp, patch.object(host, "HOME", Path(tmp)), \
-                patch.object(host, "rig", return_value=[lead, master, build]):
-            path = Path(tmp)/".local/state/openrig-dashboard/teams/rigs"/name/"owner.json"
+                patch.object(host, "rig", return_value=[lead, old, build]):
+            path = Path(tmp)/".local/state/openrig-dashboard/teams/rigs/retired/owner.json"
             path.parent.mkdir(parents=True)
-            path.write_text(json.dumps(dict(rigId="new")))
-            self.assertEqual(host.fleet(), {"lead@research":lead, "orch-master@team-master":master})
             path.write_text(json.dumps(dict(rigId="old")))
+            self.assertEqual(host.fleet(), {"lead@research":lead})
+            build["rigId"] = "new"
             with self.assertRaisesRegex(ValueError, "incomplete"):
                 host.fleet()
+            build["canonicalSessionName"] = "build@retired"
+            self.assertIn("build@retired", host.fleet())
 
     def test_queue_handoff_blocks_team_sleep(self):
         group = {"reviewer@demo": {}}

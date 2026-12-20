@@ -133,6 +133,7 @@ class RecoveryTests(unittest.TestCase):
         with patch.object(r.localrig,'run') as run:
             row['assignedWorkCount'] = 1
             with self.assertRaises(r.localrig.Notice): r.restart(Mock(),lambda:None)
+            self.assertTrue(self.rows.call_args.kwargs['all_local'])
             row['assignedWorkCount'] = 0
             row['identityVerdict']['observedAt'] = '2000-01-01T00:00:00Z'
             with self.assertRaises(r.localrig.Notice): r.restart(Mock(),lambda:None)

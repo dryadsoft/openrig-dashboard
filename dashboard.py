@@ -2,8 +2,8 @@
 """Herdr popup for local OpenRig teams."""
 import curses as c
 import http.client
-import fcntl, json, os, pty, getpass, select, signal, subprocess, sys
-import termios, time, tty, unicodedata, uuid
+import fcntl, os, pty, select, signal, subprocess, sys
+import termios, time, tty, unicodedata
 from collections import deque
 from contextlib import contextmanager, ExitStack
 from pathlib import Path
@@ -29,8 +29,7 @@ addresses=set()
 def display_address(k, row):
     if row.get('canonicalSessionName'):
         return row['canonicalSessionName']
-    logical = k[1].replace('.', '-') if k[0].startswith('team-') else k[1]
-    return logical+'@'+k[0]
+    return k[1].replace('.', '-')+'@'+k[0]
 
 def address(k):
     return display_address(k, roster[k])
@@ -93,16 +92,9 @@ def snapshot(on_wait=None):
     seats=policy.fleet(on_wait=on_wait)
     order,roles=policy.discover(seats,policy.load_roles())
     active={r['canonicalSessionName'] for r in seats.values() if r['canonicalSessionName']}
-    visible=active | {display_address(k,r) for k,r in seats.items() if k[0].startswith('team-')}
+    visible={display_address(k,r) for k,r in seats.items()}
     jobs=[q for q in policy.queue(on_wait=on_wait) if {q['sourceSession'],q['destinationSession']} & visible]
     display_states(seats,jobs,on_wait)
-    if jobs:
-        import team_progress
-        alerts = team_progress.pickup_display(jobs,Path.home()/'.local/state/openrig-dashboard/teams/master/tasks.sqlite')
-        for row in seats.values():
-            seat = row.get('canonicalSessionName')
-            if seat in alerts and row.get('_display',('',))[0] in ('대기','확인 중'):
-                row['_display'] = alerts[seat]
     keys,leaders,roster,addresses=order,roles,seats,active
     try: stats=resources(on_wait)
     except (OSError,ValueError,subprocess.SubprocessError): stats={}
@@ -327,18 +319,6 @@ def batch_stop(win):
     return summary
 
 
-def assign(k,body,job_id,on_wait=None):
-    if k not in leaders or not body.strip(): raise Notice('Lead와 작업 내용을 확인하세요')
-    r=verified(k,on_wait)
-    if not running(r) or r['startupStatus']!='ready': raise Notice('Lead가 준비되지 않았습니다')
-    if os.getenv('OPENRIG_SESSION_NAME'): raise Notice('관리 좌석 내부에서는 배정할 수 없습니다')
-    args=[RIG,'queue','create','--source',getpass.getuser()+'@external','--destination',address(k),
-          '--id',job_id,'--tags','dashboard','--body','-','--json']
-    try:
-        policy.run(*args,body=body,timeout=25,on_wait=on_wait)
-    except (OSError,subprocess.SubprocessError):
-        raise Notice('등록 미확인 · 재전송 전 큐 확인\n'+job_id)
-
 def terminal_input():
     """Handle popup shortcuts before any raw input reaches the seat."""
     data = os.read(0, 8192)
@@ -428,17 +408,8 @@ class DashboardWindow:
     def get_wch(self):
         return self.pending.popleft() if self.pending else self.screen.get_wch()
 
-    def show_progress(self, job_id):
-        h, _ = self.getmaxyx()
-        self.erase()
-        put(self, 0, 1, '작업 등록 중…', 1, True)
-        put(self, 1, 1, job_id, 3)
-        put(self, 3, 1, '다시 보내기 전에 작업 큐를 확인하세요.', 4)
-        put(self, h-1, 1, 'Esc / X  창 닫기', 1, True)
-        self.refresh()
-
     @contextmanager
-    def responsive_wait(self, job_id=None):
+    def responsive_wait(self):
         def poll():
             # Return to the CLI deadline even during a large paste.
             for _ in range(64):
@@ -448,17 +419,10 @@ class DashboardWindow:
                     return
                 if key in ('x', 'X', '\x1b', '\x03'):
                     raise CloseDashboard
-                if job_id is None:
-                    self.pending.append(key)
-                elif key == c.KEY_RESIZE:
-                    self.show_progress(job_id)
+                self.pending.append(key)
 
         self.timeout(0)
         try:
-            if job_id is not None:
-                # Do not replay any buffered actions after submitting a task.
-                self.pending.clear()
-                self.show_progress(job_id)
             yield poll
         finally:
             self.timeout(250)
@@ -487,7 +451,7 @@ def delete_input_character(text):
     return text[:-1]
 
 
-def read_line(win, title, *, require_text=False):
+def read_line(win, title):
     text = ''
     geometry = None
     previous = []
@@ -507,7 +471,7 @@ def read_line(win, title, *, require_text=False):
                 previous = []
                 win.erase()
                 put(win, 1, 2, title, 1, True)
-                put(win, h-2, 2, 'Enter  검토   Ctrl+U  지우기   Esc  취소', 4)
+                put(win, h-2, 2, 'Enter  확인   Ctrl+U  지우기   Esc  취소', 4)
             if h >= 7 and w >= 10:
                 # Keep diagnostics out of the draft, including on narrow screens.
                 show_codes = mobile and h >= 8
@@ -538,13 +502,12 @@ def read_line(win, title, *, require_text=False):
                         # Repaint overwritten wide cells, including the trailing half.
                         if mobile or (not line.startswith(old) and any(width(ch) == 2 for ch in old)):
                             win.redrawln(3+i, 1)
-                if require_text:
-                    if mobile:
-                        win.move(h-3, 2)
-                        win.clrtoeol()
-                        put(win, h-3, 2, '모바일 수신키 ' + ''.join(recent), 3)
-                    else:
-                        put(win, h-3, 2, 'Tab  모바일 입력 · 수신키 표시', 3)
+                if mobile:
+                    win.move(h-3, 2)
+                    win.clrtoeol()
+                    put(win, h-3, 2, '모바일 수신키 ' + ''.join(recent), 3)
+                else:
+                    put(win, h-3, 2, 'Tab  모바일 입력 · 수신키 표시', 3)
                 previous = lines
                 win.move(2+len(lines), 2+sum(width(ch) for ch in lines[-1]))
             win.refresh()
@@ -556,10 +519,8 @@ def read_line(win, title, *, require_text=False):
                 if key == '\x1b':
                     return ''
                 if key in ('\n', '\r', c.KEY_ENTER):
-                    if text.strip() or not require_text:
-                        return text.strip()
-                    break
-                if key == '\t' and require_text:
+                    return text.strip()
+                if key == '\t':
                     mobile = not mobile
                     recent.clear()
                     geometry = None
@@ -573,7 +534,7 @@ def read_line(win, title, *, require_text=False):
                     text = delete_input_character(text)
                 elif isinstance(key, str) and key.isprintable():
                     # Compose conjoining Hangul jamo without rewriting unrelated
-                    # parts of a task, such as a literal file name.
+                    # parts of a path, such as a literal file name.
                     if '\u1161' <= key <= '\u1175' or '\u11a8' <= key <= '\u11c2':
                         candidate = text[:-1] + unicodedata.normalize('NFC', text[-1:] + key)
                     else:
@@ -602,74 +563,12 @@ def read_line(win, title, *, require_text=False):
         win.timeout(250)
 
 
-def conversation(win, question, body, *, project_input=False):
-    """A fresh typed reply on the last page is the only affirmative input."""
-    reply = ''
-    page = 0
-    if isinstance(win,DashboardWindow):
-        win.pending.clear()
-        c.flushinp()
-    win.timeout(-1)
-    try:
-        while True:
-            h,w = win.getmaxyx()
-            win.erase()
-            if h<10 or w<38:
-                put(win,0,0,'38열 × 10행 이상 필요 · Esc 보류',4)
-                win.refresh()
-                if win.get_wch() in ('\x1b','\x03'):
-                    return None
-                continue
-            lines = [part for line in body.split('\n') for part in (wrap(line,w-5) or [''])]
-            lines.extend(['',*wrap('Master  '+question,w-5)])
-            size = h-6
-            last = (len(lines)-1)//size
-            page = min(page,last)
-            put(win,0,1,f'Master Lead 대화  {page+1}/{last+1}',1,True)
-            for i,line in enumerate(lines[page*size:(page+1)*size]):
-                put(win,2+i,2,line)
-            tail = clip(reply[::-1],w-12)[::-1] if project_input else reply
-            put(win,h-3,2,'나  › '+tail+'▏' if page==last else '→ 다음 페이지',1,True)
-            hint = 'Enter 입력 · Esc 종료' if project_input else '승인 / 거절 + Enter · Esc 보류'
-            put(win,h-2,2,hint if page==last else '← → 이동 · Esc 보류',4)
-            win.refresh()
-            key = win.get_wch()
-            if key in ('\x1b','\x03'):
-                return None
-            if key in (c.KEY_LEFT,c.KEY_RIGHT,c.KEY_RESIZE):
-                reply = ''
-                if key!=c.KEY_RESIZE:
-                    page = max(0,min(last,page+(1 if key==c.KEY_RIGHT else -1)))
-            elif page==last:
-                if key in ('\n','\r',c.KEY_ENTER):
-                    if project_input:
-                        if reply.strip():
-                            return reply.strip()
-                        continue
-                    answer = reply.strip().lower()
-                    if answer in ('승인','approve','거절','reject'):
-                        return answer in ('승인','approve')
-                    reply = ''
-                elif key in (c.KEY_BACKSPACE,'\x7f','\b'):
-                    reply = delete_input_character(reply)
-                elif key=='\x15':
-                    reply = ''
-                elif isinstance(key,str) and key.isprintable() and len(reply)<(2100 if project_input else 12):
-                    reply = unicodedata.normalize('NFC',reply+key)
-    finally:
-        win.timeout(250)
-
-
 def ask(win,title,body=None,*,mode='confirm'):
     if body is None:
-        return read_line(win, title, require_text=mode=='assignment')
-    if mode=='conversation':
-        return conversation(win,title,body)
+        return read_line(win, title)
     hint = {
         'confirm': 'Y  확인   그 외  취소',
         'detail': '아무 키나 눌러 돌아가기',
-        'assignment': 'Y 등록   N 목록   Esc / X 닫기',
-        'assignment_error': 'Tab 작업 큐   N 목록   Esc / X 닫기',
     }[mode]
     page=0
     win.timeout(-1)
@@ -695,13 +594,6 @@ def ask(win,title,body=None,*,mode='confirm'):
                 continue
             if key==c.KEY_LEFT:
                 page=max(0,page-1)
-                continue
-            if mode in ('assignment', 'assignment_error'):
-                # Extra line endings from the task must never reach seat Enter.
-                if key in ('\x1b', '\x03', 'x', 'X'): raise CloseDashboard
-                if key in ('n', 'N'): return False
-                if mode=='assignment' and key in ('y', 'Y'): return True
-                if mode=='assignment_error' and key=='\t': return True
                 continue
             return key in ('Y','y')
     finally: win.timeout(250)
@@ -732,7 +624,7 @@ def draw(win,data,idx,queue_mode,pos,msg,project=None):
         label='…/'+Path(project).name
     put(win,2,1,'P 프로젝트  '+label,1,True)
     if queue_mode:
-        put(win,3,1,'작업 큐   /   B 전체 보류 항목 관리',1,True)
+        put(win,3,1,'작업 큐 · 읽기 전용   /   B 전체 보류',1,True)
         if not jobs: put(win,5,2,'열린 작업이 없습니다.',3)
         size=max(1,h-10)
         start=max(0,pos-size+1)
@@ -764,7 +656,7 @@ def draw(win,data,idx,queue_mode,pos,msg,project=None):
             if lead:
                 role='★ '+team+(' / '+node if len(team)+len(node)<=17 else ' Lead')
             label,color=r.get('_display') or recovery.seat_state(r,{})
-            if team.startswith('team-') and r.get('sessionStatus') is None and not r.get('canonicalSessionName'):
+            if r.get('sessionStatus') is None and not r.get('canonicalSessionName'):
                 label,color='기동 전',3
             count=sum(q['destinationSession']==address(k) for q in jobs)
             ram,cpu=stats.get(address(k),(None,None))
@@ -781,9 +673,9 @@ def draw(win,data,idx,queue_mode,pos,msg,project=None):
         if keys:
             put(win,h-4,1,address(keys[idx]),3)
             if not msg:
-                put(win,h-3,1,'접속 중 Esc / Ctrl+C 닫기 · Ctrl+] 목록',3)
+                put(win,h-3,1,'접속 후 Ctrl+] 목록 · Esc / Ctrl+C 닫기',3)
         else: put(win,5,1,'표시할 로컬 작업 좌석이 없습니다.',3)
-        put(win,h-2,1,'T 팀 관리  Q 배정  Enter 접속  W 호출  S 휴면',1)
+        put(win,h-2,1,'Enter 접속  W 호출  S 휴면  P 프로젝트',1)
         put(win,h-1,1,'A 일괄 휴면  ↑↓ 이동  Tab 큐  R 갱신  X 닫기',1)
     if msg: put(win,h-3,1,msg,4,True)
     win.refresh()
@@ -804,53 +696,13 @@ def blocked_detail(win, row):
                 lines.append('검토 대상  '+queue_text(tag.split(':',1)[1]))
                 break
         lines += ['Codex Hook 검토 요청 · 대상 좌석에서 확인하세요.',
-                  '여기서 처리해도 Hook은 승인되지 않습니다.']
+                  '대시보드는 조회만 지원합니다.']
     if blocker.startswith('qitem-'):
         lines.append('선행 작업이 끝나야 재개할 수 있습니다.')
     lines.append(queue_text(row.get('body') or row.get('summary') or row.get('displayText')))
     if row.get('bodyTruncated'):
         lines.append('본문 일부 생략 · rig queue show '+item_id+' --full')
-    actions = [('back', '목록으로 돌아가기')]
-    if blocker and not blocker.startswith('qitem-'):
-        actions.append(('resume', '보류 해제 · 담당자에게 재개 요청'))
-    actions.append(('close', '종료 · 후속 작업 없음'))
-    index = offset = 0
-    while True:
-        h, w = win.getmaxyx()
-        win.erase()
-        put(win, 0, 1, '보류 항목 처리', 1, True)
-        for i, (_, label) in enumerate(actions):
-            put(win, i+2, 1, ('› ' if i == index else '  ')+label, 5 if i == index else 1)
-        parts = [part for line in lines for part in wrap(line, w-3)]
-        size = max(1, h-8)
-        offset = min(offset, max(0, len(parts)-size))
-        for i, part in enumerate(parts[offset:offset+size]):
-            put(win, i+6, 1, part, 3)
-        put(win, h-1, 1, '↑↓ 선택  Enter 검토  ←→ 본문  Esc 목록', 1)
-        win.refresh()
-        win.timeout(-1)
-        key = win.get_wch()
-        if key in ('\x1b','x','X','\x03'):
-            return ''
-        if key in (c.KEY_RIGHT, c.KEY_LEFT, c.KEY_NPAGE, c.KEY_PPAGE):
-            offset = max(0, offset + (size if key in (c.KEY_RIGHT,c.KEY_NPAGE) else -size))
-        if key in (c.KEY_DOWN, c.KEY_UP, '\t'):
-            index = (index + (-1 if key == c.KEY_UP else 1)) % len(actions)
-        if key not in ('\n','\r',c.KEY_ENTER):
-            continue
-        action, label = actions[index]
-        if action == 'back':
-            return ''
-        policy.blocked_snapshot(row)
-        note = read_line(win, '해제 근거 입력' if action == 'resume' else '종료 사유 입력', require_text=True)
-        if not note:
-            continue
-        effect = ('진행 중으로 전환하고 담당자에게 알림을 요청합니다.' if action == 'resume'
-                  else '이 항목을 완료 처리합니다. 재개 요청은 보내지 않습니다.')
-        win.pending.clear()
-        c.flushinp()
-        if ask(win, label, '\n'.join([effect, '처리 좌석  '+policy.OPERATOR, *lines[:4], '처리 근거  '+note])):
-            return policy.handle_blocked(row, action, note)
+    ask(win, '보류 항목 · 읽기 전용', '\n'.join(lines), mode='detail')
 
 
 def blocked_panel(win):
@@ -865,7 +717,7 @@ def blocked_panel(win):
                 refresh = False
             h, w = win.getmaxyx()
             win.erase()
-            put(win, 0, 1, f'보류 항목  {len(rows)}건  /  Kernel · 일반 좌석', 1, True)
+            put(win, 0, 1, f'보류 항목  {len(rows)}건  /  전체 · 읽기 전용', 1, True)
             size = max(1, (h-6)//2)
             start = max(0, index-size+1)
             if not rows:
@@ -877,7 +729,7 @@ def blocked_panel(win):
                 put(win, y+1, 3, queue_text(row.get('blockedOn') or row.get('summary') or row['qitemId']), 3)
             for i, part in enumerate(wrap(message, w-3)[:2]):
                 put(win, h-3+i, 1, part, 2)
-            put(win, h-1, 1, '↑↓ 선택  Enter 상세·처리  R 갱신  Esc 뒤로', 1)
+            put(win, h-1, 1, '↑↓ 선택  Enter 상세  R 갱신  Esc 뒤로', 1)
             win.refresh()
             win.timeout(-1)
             key = win.get_wch()
@@ -894,10 +746,8 @@ def blocked_panel(win):
                 if row.get('state') != 'blocked':
                     message = '이미 변경된 항목입니다.'
                 else:
-                    try:
-                        message = blocked_detail(win, row)
-                    except Notice as exc:
-                        message = str(exc)
+                    blocked_detail(win, row)
+                    message = ''
                 refresh = True
     finally:
         win.timeout(250)
@@ -1057,11 +907,9 @@ def management_panel(win,dedicated=False):
             agy_menu = section=='agy_versions'
             header = (['AGY 좌석  '+str(report.agy)+'개', '설치 경로  ~/.local/bin/agy',
                        '작업을 마친 뒤 AGY를 휴면 처리하세요.'] if agy_menu else mg.header(data)+report.summary)
-            compact = section in ('updates', 'codex', 'master_pj')
+            compact = section in ('updates', 'codex')
             if compact:
                 header = ['업데이트 대상을 선택하세요.' if section=='updates' else 'Codex  · '+mg.update_status(data, report)]
-            if section=='master_pj':
-                header = ['Master 전용 프로젝트 선택 · $pj']
             for i,line in enumerate(header):
                 warning = (i==2 and not data[3] and not agy_menu) or (i==3 and (report.pending or report.unknown))
                 put(win,1+i,1,line,4 if warning else 2 if i==3 else 0,i in (0,3,4))
@@ -1143,11 +991,6 @@ def management_panel(win,dedicated=False):
                 elif action=='update_history':
                     selected=action
                     result=mg.seat_updates.lines()
-                elif action=='cancel_updates':
-                    if confirm(title,['이 장비에서 대기 중인 Codex 자동 재시도를 모두 취소합니다.']):
-                        mg.seat_updates.cancel_pending()
-                        selected='update_history'
-                        result=mg.seat_updates.lines()
                 elif action=='diagnose':
                     result=mg.diagnose(data,fleet.output,progress)
                     follow=mg.next_step(data,result)
@@ -1167,21 +1010,6 @@ def management_panel(win,dedicated=False):
                     if not hook: raise Notice('로컬 어댑터를 확인하세요.')
                     progress('실행 중인 에이전트 연결 중')
                     result=policy.run(str(hook),'show').splitlines()
-                elif action in ('pj_status','pj_repair'):
-                    import pj_link
-                    selected=action
-                    policy.local_only()
-                    if action=='pj_status':
-                        result=pj_link.inspect_link()
-                    elif conversation(win,'Master의 $pj 연결을 복구할까요?',
-                                      '관리 중인 스킬과 실행 파일을 동기화하고 누락된 훅을 연결합니다. '
-                                      '사용자 파일과 실행 중인 좌석을 유지합니다.'):
-                        result=pj_link.inspect_link(write=True,repair=True)
-                elif action=='compat':
-                    selected=action
-                    import runtime_compat
-                    progress('런타임별 버전과 검증 기록 확인 중')
-                    result=runtime_compat.lines()
                 elif action in ('agy_status','agy_update','agy_rollback'):
                     result=agy_action(win,action,title,progress,confirm)
                 elif action=='agy_repair':
@@ -1206,7 +1034,7 @@ def management_panel(win,dedicated=False):
                 reason=str(exc) if isinstance(exc,(Notice,RuntimeError,ValueError)) else type(exc).__name__
                 label='데몬 재시작 보류' if action=='restart' and isinstance(exc,Notice) else '처리 결과 확인 필요'
                 result=[label,reason[:240]]
-                if section in ('agy_versions','updates','codex_versions','codex_seats','master_pj'):
+                if section in ('agy_versions','updates','codex_versions','codex_seats'):
                     selected=action
                 elif '작업 보류' in reason or '보류된 작업' in reason:
                     follow='blocked'
@@ -1235,22 +1063,13 @@ def main(win):
     for i,fg in enumerate([c.COLOR_CYAN,c.COLOR_GREEN,c.COLOR_WHITE,c.COLOR_YELLOW,c.COLOR_BLACK],1):
         c.init_pair(i,fg,c.COLOR_CYAN if i==5 else -1)
     win.timeout(250)
-    pj_notice=''
-    if __name__=='__main__' and os.getenv('OPENRIG_DASHBOARD_SMOKE')!='1':
-        import pj_link
-        state=pj_link.auto_connect()
-        if pj_link.TRUST in state:
-            pj_notice=pj_link.TRUST
-        elif state[0]=='Master $pj 연결 보류':
-            pj_notice='Master $pj 연결 보류 · M → 업데이트 관리 → Codex → Master $pj'
-
     if __name__=='__main__' and sys.argv[1:]==['manage']:
         management_panel(win, dedicated=True)
         return
     idx=pos=0
     queue_mode=False
     data=None
-    msg=pj_notice
+    msg=''
     try:
         project,_=projects.load()
     except Notice as exc:
@@ -1276,12 +1095,6 @@ def main(win):
                 valid=False
                 msg='조회 실패 · '+(str(exc) if isinstance(exc,Notice) else type(exc).__name__)
             due=time.monotonic()+5
-            if os.getenv('OPENRIG_DASHBOARD_SMOKE')!='1':
-                import team_panel
-                try:
-                    msg=team_panel.pending_dialog(sys.modules[__name__],win) or msg
-                except Exception as exc:
-                    msg='Master 대화 확인 필요 · '+str(exc)
         if data: draw(win,data,idx,queue_mode,pos,msg,project)
         else:
             put(win,0,1,'M 복구·업데이트   R 재시도   X 닫기',1,True)
@@ -1302,17 +1115,6 @@ def main(win):
                 msg=''
             except (Notice,ValueError,KeyError,OSError,subprocess.SubprocessError) as exc:
                 msg=str(exc) if isinstance(exc,Notice) else '보류 항목 조회 실패'
-            due=0
-            win.clear()
-            continue
-        if key=='t':
-            try:
-                import team_panel
-                team_panel.panel(sys.modules[__name__], win, project)
-            except CloseDashboard:
-                return
-            except Exception as exc:
-                msg='팀 관리 확인 필요 · '+str(exc)
             due=0
             win.clear()
             continue
@@ -1348,39 +1150,11 @@ def main(win):
                 q=data[1][pos]
                 ask(win,q['qitemId'],str(q.get('displayText') or q.get('summary') or q['state']),mode='detail')
             continue
-        if not valid or not (enter or key in ('w','s','q','a')): continue
+        if not valid or not (enter or key in ('w','s','a')): continue
         k=keys[idx]
         try:
             if key=='a':
                 msg=batch_stop(win)
-            elif key=='q':
-                msg=''
-                import team_manager as tm
-                if (tm.ROOT/'enabled').is_file():
-                    policy.local_only()
-                    if not project:
-                        raise Notice('P에서 프로젝트를 선택하세요')
-                    body=ask(win,'작업 입력  →  Master Lead',mode='assignment')
-                    if body:
-                        import team_panel
-                        projects.task(project,body)
-                        ledger=tm.Ledger()
-                        try:
-                            msg=team_panel.register(sys.modules[__name__],win,ledger,project,body)
-                        finally:
-                            ledger.db.close()
-                    continue
-                lead=policy.target(k,leaders)
-                label=Path(project).name if project else '프로젝트 미선택'
-                body=ask(win,'작업 입력  →  '+address(lead)+' · '+label,mode='assignment')
-                if body:
-                    request=projects.task(project,body)
-                    if ask(win,'작업 배정  →  '+address(lead),request,mode='assignment'):
-                        projects.task(project,body)  # Recheck the folder after the review dialog.
-                        job_id='dashboard-'+uuid.uuid4().hex[:16]
-                        with win.responsive_wait(job_id) as poll:
-                            assign(lead,request,job_id,on_wait=poll)
-                        return
             elif enter:
                 with win.responsive_wait() as poll:
                     attach(k,on_wait=poll)
@@ -1399,13 +1173,6 @@ def main(win):
         except CloseDashboard: return
         except (Notice,ValueError) as exc: msg=str(exc)
         except Exception as exc: msg='실행 결과 확인 필요 · '+type(exc).__name__
-        if key=='q':
-            if msg:
-                try:
-                    queue_mode=ask(win,'작업 배정 확인 필요',msg,mode='assignment_error')
-                except CloseDashboard:
-                    return
-            draw(win,data,idx,queue_mode,pos,msg,project)
         due=0
 
 if __name__=='__main__':

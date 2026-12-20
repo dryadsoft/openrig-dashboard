@@ -59,7 +59,7 @@ def all_rows(run):
     data = json.loads(run('rig','ps','--nodes','-A','--full','--json'))
     if not isinstance(data,list):
         raise RuntimeError('로컬 좌석 조회 실패')
-    return data
+    return localrig.managed_nodes(data)
 
 
 def rows(run):
@@ -225,88 +225,45 @@ def plan_refusal(run, cmd, active=None):
     return code
 
 
-def dynamic(name):
-    return bool(re.fullmatch(r'team-[0-9a-f]{16}',name or ''))
-
-
-TRANSIENT = {'동적 팀 실행 중','Master 미완료 작업','작업 또는 입력·승인 대기','진행·보류 작업 확인 필요'}
-
-
-def master_guard(targets, active):
-    if any(dynamic(x['rigName']) and x['sessionStatus']=='running' for x in targets):
-        return '동적 팀 실행 중'
-    return updates.master_blocker(active)
-
-
-def migrate(output, progress, cancel, *, expected=None, journal=None, automatic=False):
+def migrate(output, progress, cancel, *, expected=None, journal=None):
     if expected is not None and journal is None:
         with v.lock(updates.directory()), v.lock(v.ROOT):
-            return migrate(output, progress, cancel, expected=expected, journal=updates.load(),
-                           automatic=automatic)
+            return migrate(output, progress, cancel, expected=expected, journal=updates.load())
     active = require_pin()
     if expected is not None and active!=expected:
         raise RuntimeError('전용 버전 변경 감지')
     report = []
-    targets = sorted(rows(output),key=lambda r:r.get('rigName')=='team-master')
-    if journal is not None:
-        names = {r.get('canonicalSessionName') for r in targets}
-        for key,item in list(journal['pending'].items()):
-            if key not in names:
-                updates.record(journal,key,item['target'],'좌석 사라짐 · 재시도 취소')
+    targets = rows(output)
     if not targets:
         return ['보류 · 조회된 Codex 좌석 없음']
     for index,r in enumerate(targets,1):
         cancel()
         seat = r.get('canonicalSessionName') or r['logicalId']+'@'+r['rigName']
-        name = r.get('rigName','')
-        master = name=='team-master'
+        def note(reason):
+            if journal is not None:
+                updates.record(journal,seat,active,reason)
 
-        def note(reason, defer=False):
-            return journal is not None and updates.record(journal,seat,active,reason,r if defer else None)
+        def hold(reason):
+            note('보류 · '+reason)
+            report.append(seat+' 보류 · '+reason)
 
-        def hold(reason, defer=False):
-            scheduled = note('보류 · '+reason, defer)
-            report.append(seat+' 보류 · '+reason+(' · 유휴 시 재시도' if scheduled else ''))
-
-        if automatic:
-            item = journal['pending'].get(seat)
-            if not item:
-                continue
-            if (item['target']!=active or item['binding']!=updates.binding(r)
-                    or time.time()>=item['expires']):
-                note('대상 변경 또는 만료 · 재시도 취소')
-                continue
         progress(f"{index}/{len(targets)}  {seat} 확인 중")
         if r['sessionStatus']!='running':
             note('다음 실행 시 적용')
             report.append(seat+' 다음 실행 시 적용')
             continue
-        if dynamic(name):
-            hold('동적 팀 실행 중')
-            continue
         current_version = actual(r)
         if current_version in ('미확인', '확인 필요'):
             hold(resume_failure(r) or '버전 미확인')
             continue
-        if master:
-            reason = master_guard(targets,active)
-            if reason:
-                hold(reason,current_version!=active and reason in TRANSIENT)
-                continue
         if current_version==active:
             note('일치')
             report.append(seat+' 일치')
             continue
         blocker = seat_blocker(r)
         if blocker:
-            hold(blocker,blocker in TRANSIENT)
+            hold(blocker)
             continue
-        if automatic:
-            blocker = updates.automatic_blocker(r)
-            if blocker:
-                hold(blocker,True)
-                continue
-            v.verify_staged(v.ROOT,active)
         progress(seat+' 대화 유지 재시작 검사')
         cmd = restart_command(seat)
         reason = plan_refusal(output,cmd,active)
@@ -326,23 +283,16 @@ def migrate(output, progress, cancel, *, expected=None, journal=None, automatic=
         live = rows(output)
         x = current(live)
         if (not x or x.get('canonicalSessionName')!=seat or x.get('resumeToken')!=r['resumeToken']
-                or updates.binding(x)!=updates.binding(r) or not ready(x)
+                or x.get('rigId')!=r.get('rigId') or x.get('sessionStartedAt')!=r.get('sessionStartedAt')
+                or not ready(x)
                 or x['identityVerdict']['evidence']['observedPid']!=r['identityVerdict']['evidence']['observedPid']
                 or require_pin()!=active):
             hold('변경 감지')
             continue
-        reason = seat_blocker(x) or (master and master_guard(live,active))
+        reason = seat_blocker(x)
         if reason:
-            hold(reason,reason in TRANSIENT)
+            hold(reason)
             continue
-        if automatic:
-            reason = updates.automatic_blocker(x)
-            if reason:
-                hold(reason,True)
-                continue
-            if time.time()>=item['expires'] or not (updates.TEAMS/'enabled').is_file():
-                note('만료 또는 서비스 중지 · 재시도 취소')
-                continue
         cancel()
         note('대화 유지 재시작 요청')
         try:
@@ -374,6 +324,4 @@ def migrate(output, progress, cancel, *, expected=None, journal=None, automatic=
             except (RuntimeError, ValueError, OSError, subprocess.SubprocessError, localrig.Notice):
                 pass
             return report+[seat+' 이후 적용 중단',detail]
-        if automatic:
-            break
     return report

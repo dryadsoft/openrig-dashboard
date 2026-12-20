@@ -1,36 +1,23 @@
 import unittest, os
 from unittest.mock import Mock, patch
-import tempfile
-from pathlib import Path
-import team_manager as tm
 import dashboard as d
 import localrig as p
 
 class Tests(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        root = patch.object(tm, 'ROOT', Path(folder.name).resolve())
-        root.start()
-        self.addCleanup(root.stop)
-        ledger = patch.object(tm, 'Ledger')
-        self.ledger = ledger.start()
-        self.addCleanup(ledger.stop)
         self.rows={('starter',n):dict(rigId='abc',sessionStatus='running',
             startupStatus='ready',needsAttention=False,activity='idle',canonicalSessionName=n.replace('.','-')+'@starter')
             for n in ['dev.build','dev.qa','dev.review','dev.agy','orch.lead']}
         with patch.object(p,'fleet',return_value=self.rows),patch.object(p,'load_roles',return_value={}),patch.object(p,'queue',return_value=[]),patch.object(d,'resources',return_value={}):
             d.snapshot()
 
-    def test_pickup_display_preserves_work_and_approval(self):
+    def test_queue_preserves_work_and_approval(self):
         row=self.rows[('starter','dev.qa')]
         seat=row['canonicalSessionName']
         job=dict(sourceSession='dashboard@external',destinationSession=seat)
         with patch.object(p,'fleet',return_value=self.rows),patch.object(p,'load_roles',return_value={}), \
-                patch.object(p,'queue',return_value=[job]),patch.object(d,'resources',return_value={}), \
-                patch('team_progress.pickup_display',return_value={seat:('복구 중',4)}):
-            d.snapshot()
-            self.assertEqual(row['_display'][0],'복구 중')
+                patch.object(p,'queue',return_value=[job]),patch.object(d,'resources',return_value={}):
+            self.assertEqual(d.snapshot()[1], [job])
             row['activity']='working'
             d.snapshot()
             self.assertEqual(row['_display'][0],'작업 중')
@@ -42,13 +29,26 @@ class Tests(unittest.TestCase):
         with patch.object(p,'rig',return_value=[dict(id='other',selected=True)]):
             with self.assertRaises(p.Notice): p.fleet()
 
+    def test_previous_installation_is_excluded_except_for_host_safety_checks(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        old = dict(rigName='archive', logicalId='orch.lead', rigId='prior')
+        lead = dict(rigName='starter', logicalId='orch.lead', rigId='active')
+        with TemporaryDirectory() as folder, patch.object(p, 'HOME', Path(folder)), \
+                patch.object(p, 'local_only'), patch.object(p, 'rig', return_value=[lead, old]):
+            marker = p.HOME/'.local/state/openrig-dashboard/teams/rigs/archive/owner.json'
+            marker.parent.mkdir(parents=True)
+            marker.write_text('{"rigId":"prior"}')
+            visible = {('starter', 'orch.lead'): lead}
+            self.assertEqual(p.fleet(), visible)
+            self.assertEqual(d.recovery.roster(None), visible)
+            self.assertEqual(len(d.recovery.roster(None, all_local=True)), 2)
+            self.assertEqual(marker.read_text(), '{"rigId":"prior"}')
+
     def test_topology(self):
         self.assertEqual(len(d.keys),5)
         self.assertEqual(d.keys[0],('starter','orch.lead'))
-        self.assertEqual(p.target(d.keys[-1],d.leaders),d.keys[0])
         with self.assertRaises(p.Notice): d.worker(d.keys[0])
-        with self.assertRaises(p.Notice): p.target(d.keys[-1],set())
-        with self.assertRaises(p.Notice): p.target(d.keys[-1],{d.keys[0],d.keys[1]})
         self.assertEqual(p.discover(self.rows,{'starter':['dev.qa']})[1],{('starter','dev.qa')})
         self.assertEqual(d.clip('가나다',5),'가나')
 
@@ -57,119 +57,19 @@ class Tests(unittest.TestCase):
         with patch.object(d.sys,'platform','darwin'),patch.object(p,'run',side_effect=['orch-lead@starter 21',output]):
             self.assertEqual(d.resources(),{'orch-lead@starter':(4,9.5)})
 
-    def test_assign(self):
-        with patch.dict(os.environ,{'OPENRIG_SESSION_NAME':''}),patch.object(d,'verified',return_value=self.rows[d.keys[0]]),patch.object(d.subprocess,'run') as call:
-            d.assign(d.keys[0],'시장 조사 $(echo test)','dashboard-test')
-            self.assertIn('orch-lead@starter',call.call_args.args[0])
-            self.assertEqual(call.call_args.kwargs['input'],'시장 조사 $(echo test)')
-            with self.assertRaises(d.Notice): d.assign(d.keys[1],'bad','test')
-            self.assertEqual(call.call_count,1)
-
-    def test_master_assignment_uses_local_ledger(self):
-        (tm.ROOT / 'enabled').touch()
+    def test_removed_keys_do_not_start_work_or_create_teams(self):
         win = Mock()
-        win.getmaxyx.return_value = (24, 80)
-        win.get_wch.side_effect = ['q', '일', '\n', '승', '인', '\n', 'x']
-        project = str(tm.ROOT)
-        with patch.dict(os.environ, {'OPENRIG_DASHBOARD_SMOKE':'0'}), \
-                patch.object(d, 'c'), patch.object(d, 'put'), patch.object(d, 'draw'), \
-                patch.object(d.projects, 'load', return_value=(project, [project])), \
-                patch.object(d, 'snapshot', return_value=(self.rows, [], {})), \
-                patch.object(p, 'local_only') as local, patch.object(d, 'assign') as assign:
+        win.getmaxyx.return_value = (24, 94)
+        win.get_wch.side_effect = ['q', 'T', 'x']
+        with patch.object(d, 'c'), patch.object(d, 'put'), patch.object(d, 'draw'), \
+             patch.object(d, 'snapshot', return_value=(self.rows, [], {})), \
+             patch.object(d.projects, 'load', return_value=(None, [])), \
+             patch.object(d, 'ask') as ask, patch.object(d, 'attach') as attach, \
+             patch.object(p, 'rig') as cli:
             d.main(win)
-        local.assert_called_once()
-        assign.assert_not_called()
-        request = self.ledger.return_value.request
-        request.assert_called_once()
-        self.assertEqual(request.call_args.args[::2], (project, '일'))
-        self.ledger.return_value.db.close.assert_called_once()
-
-    def test_assignment_popup(self):
-        for confirm,error,reads in [('y',None,4), ('n',None,5), ('Y',p.Notice('등록 미확인'),5)]:
-            with self.subTest(confirm=confirm,error=error):
-                win=Mock()
-                win.getmaxyx.return_value=(24,80)
-                win.get_wch.side_effect=['q','일','\n',confirm,'x']
-                with patch.dict(os.environ,{'OPENRIG_DASHBOARD_SMOKE':'0'}), \
-                     patch.object(d,'c'), patch.object(d,'put') as put, patch.object(d,'draw'), \
-                     patch.object(d.projects,'load',return_value=(None,[])), \
-                     patch.object(d,'snapshot',return_value=(self.rows,[],{})), \
-                     patch.object(d,'attach') as attach, \
-                     patch.object(d,'assign',side_effect=error) as assign:
-                    d.main(win)
-                attach.assert_not_called()
-                self.assertEqual(win.get_wch.call_count,reads)
-                self.assertEqual(assign.call_count,0 if confirm=='n' else 1)
-                if error:
-                    self.assertIn(str(error), [a.args[3] for a in put.call_args_list])
-
-    def test_enter_in_task_flow_never_attaches_to_seat(self):
-        error = p.Notice('등록 미확인 · dashboard-test')
-        for sequence, failure, submissions, queue in [
-            ('q\r\n\n한글\n\n\ny', None, 1, False),
-            ('Q작업\r\n\r\x1b', None, 0, False),
-            ('q작업\ny\n\ny\x1b', error, 1, False),
-            ('q작업\ny\n\t', error, 1, True),
-        ]:
-            with self.subTest(sequence=sequence):
-                win = Mock()
-                win.getmaxyx.return_value = (20, 50)
-                win.get_wch.side_effect = list(sequence + 'x')
-                with patch.dict(os.environ, {'OPENRIG_DASHBOARD_SMOKE':'0'}), \
-                     patch.object(d, 'c'), patch.object(d, 'put') as put, \
-                     patch.object(d, 'draw') as draw, patch.object(d, 'attach') as attach, \
-                     patch.object(d.projects, 'load', return_value=(None, [])), \
-                     patch.object(d, 'snapshot', return_value=(self.rows, [], {})), \
-                     patch.object(d, 'assign', side_effect=failure) as assign:
-                    d.main(win)
-                attach.assert_not_called()
-                self.assertEqual(assign.call_count, submissions)
-                self.assertEqual(draw.call_args.args[3], queue)
-                self.assertEqual(win.get_wch.call_count, len(sequence) + int(queue))
-                if failure:
-                    self.assertIn(str(failure), [a.args[3] for a in put.call_args_list])
-                elif submissions:
-                    self.assertEqual(assign.call_args.args[:2], (d.keys[0], '한글'))
-
-    def test_close_during_assignment(self):
-        for close in ('x', 'X', '\x1b', '\x03'):
-            with self.subTest(close=close):
-                win = Mock()
-                win.getmaxyx.return_value = (15, 60)
-                win.get_wch.side_effect = ['q', '일', '\n', 'y', 'y', 'q', d.c.KEY_RESIZE, close]
-                with patch.dict(os.environ, {'OPENRIG_SESSION_NAME':'', 'OPENRIG_DASHBOARD_SMOKE':'0'}), \
-                     patch.object(d, 'c', KEY_RESIZE=d.c.KEY_RESIZE, error=d.c.error), \
-                     patch.object(d, 'put') as put, patch.object(d, 'draw'), \
-                     patch.object(d.projects, 'load', return_value=(None, [])), \
-                     patch.object(d, 'snapshot', return_value=(self.rows, [], {})) as snapshot, \
-                     patch.object(d, 'verified', return_value=self.rows[d.keys[0]]), \
-                     patch.object(p.subprocess, 'Popen') as start:
-                    child = start.return_value.__enter__.return_value
-                    child.communicate.side_effect = p.subprocess.TimeoutExpired('rig', 0.1)
-                    child.poll.return_value = None
-                    d.main(win)
-                start.assert_called_once()
-                self.assertEqual(start.call_args.args[0][1:3], ('queue', 'create'))
-                self.assertEqual(child.communicate.call_args.args, ('일',))
-                child.kill.assert_called_once()
-                snapshot.assert_called_once()
-                win.timeout.assert_called_with(250)
-                lines = [a.args[3] for a in put.call_args_list]
-                self.assertEqual(lines.count('작업 등록 중…'), 2)
-                self.assertIn('Esc / X  창 닫기', lines)
-
-    def test_close_during_lead_verification_does_not_submit(self):
-        win = d.DashboardWindow(Mock())
-        win.getmaxyx.return_value = (10, 48)
-        win.screen.get_wch.return_value = 'x'
-        with patch.object(d, 'put'), patch.object(p, 'run') as run:
-            def stalled(*args, on_wait):
-                on_wait()
-            run.side_effect = stalled
-            with self.assertRaises(d.CloseDashboard), win.responsive_wait('dashboard-test') as poll:
-                d.assign(d.keys[0], '작업', 'dashboard-test', on_wait=poll)
-            run.assert_called_once()
-            self.assertEqual(run.call_args.args[1:3], ('host', 'ls'))
+        ask.assert_not_called()
+        attach.assert_not_called()
+        cli.assert_not_called()
 
     def test_close_during_refresh(self):
         win = Mock()
@@ -191,17 +91,17 @@ class Tests(unittest.TestCase):
             poll()
         self.assertEqual([win.get_wch() for _ in keys], keys)
 
-    def test_wait_resumes_same_command_and_sends_body_once(self):
+    def test_wait_resumes_same_command(self):
         with patch.object(p.subprocess, 'Popen') as start:
             child = start.return_value.__enter__.return_value
             child.communicate.side_effect = [p.subprocess.TimeoutExpired('rig', 0.1),
                                              (None, None)]
             child.returncode = 0
             poll = Mock()
-            p.run('rig', 'queue', 'create', body='요청', on_wait=poll)
+            p.run('rig', 'queue', 'list', on_wait=poll)
         start.assert_called_once()
         poll.assert_called_once()
-        self.assertEqual([a.args for a in child.communicate.call_args_list], [('요청',), (None,)])
+        self.assertEqual([a.args for a in child.communicate.call_args_list], [(), ()])
         child.kill.assert_not_called()
 
     def test_command_deadline_is_not_reset_by_polling(self):
@@ -211,7 +111,7 @@ class Tests(unittest.TestCase):
             child.communicate.side_effect = p.subprocess.TimeoutExpired('rig', 0.1)
             child.poll.return_value = None
             with self.assertRaises(p.subprocess.TimeoutExpired):
-                p.run('rig', 'queue', 'create', on_wait=Mock(), timeout=25)
+                p.run('rig', 'queue', 'list', on_wait=Mock(), timeout=25)
         child.kill.assert_called_once()
 
     def test_redraw_only_affects_display(self):
@@ -330,14 +230,14 @@ class SeatTerminal(unittest.TestCase):
                 curses.reset_prog_mode.assert_called_once()
 
 
-class TaskInput(unittest.TestCase):
+class TextInput(unittest.TestCase):
     def edit(self, sequence, columns=80):
         from unittest.mock import Mock, call
         win = Mock()
         win.getmaxyx.return_value = (15, columns)
         win.get_wch.side_effect = sequence
         with patch.object(d, 'put'), patch.object(d.c, 'curs_set', return_value=0) as cursor:
-            result = d.ask(win, '작업 입력')
+            result = d.ask(win, '폴더 경로')
         self.assertEqual(cursor.call_args_list, [call(1), call(0)])
         win.timeout.assert_called_with(250)
         return result, win
@@ -366,7 +266,7 @@ class TaskInput(unittest.TestCase):
         win.getmaxyx.return_value = (18, 50)
         win.get_wch.side_effect = [*'\tㅇ\x7fㅁ\x7f며\x7f면 ', d.c.error(), *'화면\ny']
         with patch.object(d, 'put') as put, patch.object(d.c, 'curs_set', return_value=0):
-            self.assertEqual(d.ask(win, '작업 입력', mode='assignment'), '면 화면')
+            self.assertEqual(d.ask(win, '폴더 경로'), '면 화면')
         self.assertEqual(win.refresh.call_count, 3)
         win.timeout.assert_any_call(d.MOBILE_IDLE_MS)
         put.assert_any_call(win, 15, 2, '모바일 수신키 ㅇ<ㅁ<며<면_', 3)
@@ -378,7 +278,7 @@ class TaskInput(unittest.TestCase):
         trace = 'ㄱ\b기\b깃\b깅\b기ㅎ\b후'
         win.get_wch.side_effect = [*'\t앱에 경로찾', d.c.error(), *trace, d.c.error(), '\n']
         with patch.object(d, 'put') as put, patch.object(d.c, 'curs_set', return_value=0):
-            result = d.ask(win, '작업 입력', mode='assignment')
+            result = d.ask(win, '폴더 경로')
         self.assertEqual(result, '앱에 경로찾기후')
         put.assert_any_call(win, 3, 2, '앱에·경로찾기후')
         put.assert_any_call(win, 15, 2, '모바일 수신키 ㄱ<기<깃<깅<기ㅎ<후', 3)
@@ -393,7 +293,7 @@ class TaskInput(unittest.TestCase):
             win.getmaxyx.return_value = (18, 50)
             win.get_wch.side_effect = list(keys)
             with patch.object(d, 'put'), patch.object(d.c, 'curs_set', return_value=0):
-                self.assertEqual(d.ask(win, '작업 입력', mode='assignment'), expected)
+                self.assertEqual(d.ask(win, '폴더 경로'), expected)
 
     def test_ten_key_araea_replacement_does_not_leave_initials(self):
         # A ten-key keyboard cycles through araea and double araea before ㅕ.
@@ -405,7 +305,7 @@ class TaskInput(unittest.TestCase):
                 keys = prefix + '들어가' + syllable + ' 화' + syllable + 'ㅇ\x7f이'
                 win.get_wch.side_effect = [*keys, *([d.c.error()] if prefix else []), '\n']
                 with patch.object(d, 'put'), patch.object(d.c, 'curs_set', return_value=0):
-                    result = d.ask(win, '작업 입력', mode='assignment')
+                    result = d.ask(win, '폴더 경로')
                 self.assertEqual(result, '들어가면 화면이')
                 win.move.assert_called_with(3, 17)
 
@@ -449,14 +349,6 @@ class TaskInput(unittest.TestCase):
 
 class Projects(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        root = patch.object(tm, 'ROOT', Path(folder.name).resolve())
-        root.start()
-        self.addCleanup(root.stop)
-        ledger = patch.object(tm, 'Ledger')
-        self.ledger = ledger.start()
-        self.addCleanup(ledger.stop)
         from tempfile import TemporaryDirectory
         self.temp = TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -536,18 +428,6 @@ class Projects(unittest.TestCase):
         self.assertEqual(self.pick(list('+\x0crelative\n\x1b\x1b'), path), path)
         self.assertEqual(d.projects.load(), (path, [path]))
 
-    def test_request(self):
-        path = str(self.app.resolve())
-        body = '조사 $(echo test)'
-        self.assertEqual(d.projects.task(None, body), body)
-        self.assertEqual(d.projects.task(path, body), f'프로젝트 경로: {path}\n작업 요청: {body}')
-        self.app.rename(self.app.parent/'moved')
-        with self.assertRaises(p.Notice):
-            d.projects.task(path, body)
-        self.app.symlink_to(self.root)
-        with self.assertRaises(p.Notice):
-            d.projects.task(path, body)
-
     def test_corrupt(self):
         p.CONFIG.mkdir()
         for value in ['{', '{"selected":"relative"}', '{"extra":[1]}']:
@@ -558,14 +438,6 @@ class Projects(unittest.TestCase):
 
 class BlockedItems(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        root = patch.object(tm, 'ROOT', Path(folder.name).resolve())
-        root.start()
-        self.addCleanup(root.stop)
-        ledger = patch.object(tm, 'Ledger')
-        self.ledger = ledger.start()
-        self.addCleanup(ledger.stop)
         self.row = dict(qitemId='qitem-123-abc', destinationSession='advisor-lead@kernel',
                         state='blocked', blockedOn='external:codex-hook-review', tsUpdated='2026-01-02')
         local = patch.object(p, 'local_only')
@@ -583,103 +455,26 @@ class BlockedItems(unittest.TestCase):
     def test_remote_rejected(self):
         self.local.side_effect = p.Notice('remote')
         with self.assertRaises(p.Notice):
-            p.apply_blocked(self.row,'close','reason')
+            p.queue_item(self.row['qitemId'])
         self.cli.assert_not_called()
 
-    def test_resume_records_decision_and_reads_back(self):
-        self.cli.side_effect = [self.row, {}, dict(self.row,state='in-progress')]
-        self.assertIn('진행 중',p.apply_blocked(self.row,'resume','확인 완료'))
-        self.assertEqual(self.cli.call_args_list[1].args,
-                         ('queue','resolve',self.row['qitemId'],'--decision','확인 완료'))
-        self.assertEqual(self.cli.call_args.args, ('queue','show',self.row['qitemId']))
-
-    def test_close_is_conditional(self):
-        self.cli.side_effect = [self.row, {}, dict(self.row,state='done',closureReason='no-follow-on')]
-        self.assertIn('종료 확인',p.apply_blocked(self.row,'close','후속 없음'))
-        self.assertEqual(self.cli.call_args_list[1].args,
-                         ('queue','update',self.row['qitemId'],'--expect-state','blocked',
-                          '--state','done','--closure-reason','no-follow-on','--resolution','후속 없음'))
-
-    def test_concurrent_changes_block_write(self):
-        for changes in [dict(destinationSession='new'),dict(blockedOn='external:new'),
-                        dict(tsUpdated='later'),dict(state='done')]:
-            self.cli.reset_mock()
-            self.cli.return_value = dict(self.row,**changes)
-            with self.assertRaises(p.Notice):
-                p.apply_blocked(self.row,'close','완료')
-            self.cli.assert_called_once_with('queue','show',self.row['qitemId'])
-
-    def test_missing_reason_or_queue_dependency(self):
-        with self.assertRaises(p.Notice):
-            p.apply_blocked(self.row,'close',' ')
-        with self.assertRaises(p.Notice):
-            p.apply_blocked(dict(self.row,blockedOn='qitem-child'),'resume','test')
-        self.cli.assert_not_called()
-
-    def test_unconfirmed_result_never_retried(self):
-        self.cli.side_effect = [self.row, {}, self.row]
-        with self.assertRaises(p.Notice):
-            p.apply_blocked(self.row,'close','test')
-        self.assertEqual(self.cli.call_count,3)
-
-    @patch.object(d.c,'flushinp')
-    @patch.object(d,'put')
-    @patch.object(d,'read_line',return_value='test')
-    @patch.object(d,'ask',return_value=False)
-    def test_cancel_from_close_confirmation(self, ask, *_):
+    def test_detail_is_read_only(self):
         win = Mock()
-        win.getmaxyx.return_value = (24,48)
-        win.get_wch.side_effect = [d.c.KEY_UP,'\n','\x1b']
-        self.assertEqual(d.blocked_detail(win,self.row),'')
-        self.assertIn('종료',ask.call_args.args[1])
+        win.getmaxyx.return_value = (24, 94)
+        win.get_wch.side_effect = ['\n', '\x1b']
+        self.cli.side_effect = [[self.row], self.row, [self.row]]
+        with patch.object(d, 'put'), patch.object(d, 'ask') as show:
+            d.blocked_panel(win)
+        self.assertEqual(show.call_args.kwargs['mode'], 'detail')
+        self.assertIn(self.row['blockedOn'], show.call_args.args[2])
+        self.assertEqual([call.args[:2] for call in self.cli.call_args_list],
+                         [('queue', 'list'), ('queue', 'show'), ('queue', 'list')])
+
+    def test_invalid_queue_identifier(self):
+        with self.assertRaises(p.Notice):
+            p.queue_item('--help')
         self.cli.assert_not_called()
 
 
-
-    def test_operator_identity_must_match_local_node(self):
-        identity = dict(sessionName=p.OPERATOR, logicalId='operator.human', rigName='kernel', nodeId='node')
-        request = dict(action='close', row=self.row, note='완료', node='node')
-        for field in identity:
-            self.cli.return_value = {'identity':dict(identity, **{field:'different'})}
-            with self.assertRaisesRegex(p.Notice,'신원 불일치'):
-                p.operator_request(request)
-            self.cli.assert_called_once_with('whoami')
-            self.cli.reset_mock()
-
-    def test_operator_refuses_unverified_session(self):
-        self.cli.return_value = [dict(canonicalSessionName=p.OPERATOR,identityVerdict={'verdict':'mismatch'})]
-        with patch.object(p,'run') as run:
-            with self.assertRaises(p.Notice):
-                p.handle_blocked(self.row,'close','test')
-            run.assert_not_called()
-
-    def test_operator_passes_user_input_as_data(self):
-        self.cli.return_value = [dict(canonicalSessionName=p.OPERATOR,rigName='kernel',logicalId='operator.human',
-                                     nodeKind='infrastructure',runtime='terminal',sessionStatus='running',
-                                     startupStatus='ready',identityVerdict={'verdict':'verified'},nodeId='node')]
-        note = '후속 없음 $(echo test) #{pane_id}'
-        def dispatch(*cmd, **kwargs):
-            self.assertEqual(cmd[:4], ('tmux','run-shell','-t','=operator-human@kernel:'))
-            self.assertNotIn(note,cmd[-1])
-            folder = p.Path(p.shlex.split(cmd[-1])[3])
-            request = p.json.loads((folder/'request').read_text())
-            self.assertEqual(request,dict(action='close',node='node',row=self.row,note=note))
-            (folder/'result').write_text('{"message":"ok"}')
-        with patch.object(p,'run',side_effect=dispatch):
-            self.assertEqual(p.handle_blocked(self.row,'close',note),'ok')
-
-    def test_verified_operator_closes_and_verifies(self):
-        identity = dict(sessionName=p.OPERATOR, logicalId='operator.human', rigName='kernel', nodeId='node')
-        self.cli.side_effect = [{'identity':identity}, self.row, {}, dict(self.row,state='done',closureReason='no-follow-on')]
-        result = p.operator_request(dict(action='close', row=self.row, note='완료', node='node'))
-        self.assertIn('종료 확인',result)
-
-    def test_refusal_code_visible_without_body(self):
-        failure = p.subprocess.CalledProcessError(1,'rig',output='{"error":"qitem_state_changed","message":"private"}')
-        self.cli.side_effect = [self.row,failure]
-        with self.assertRaisesRegex(p.Notice,'qitem_state_changed') as caught:
-            p.apply_blocked(self.row,'close','test')
-        self.assertNotIn('private',str(caught.exception))
-
-
-if __name__=='__main__': unittest.main()
+if __name__ == '__main__':
+    unittest.main()

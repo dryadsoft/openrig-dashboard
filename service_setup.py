@@ -1,7 +1,6 @@
 """Migrate existing host services without changing schedulers or active seats."""
 import argparse
 import fcntl
-import os
 from pathlib import Path
 import shutil
 import sys

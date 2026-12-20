@@ -38,10 +38,10 @@ class Picker(unittest.TestCase):
         win.timeout.assert_called_with(250)
         return result
 
-    def test_search_and_task(self):
+    def test_search_and_select(self):
         chosen = self.pick('ㅎ', 'ㄱ', '\n')
         self.assertEqual(chosen, self.paths[0])
-        self.assertIn(chosen, projects.task(chosen, '테스트'))
+        self.assertEqual(projects.load()[0], chosen)
         self.assertTrue(any(s.endswith('한글 앱') for s in self.lines))
 
     def test_group_and_reorder(self):

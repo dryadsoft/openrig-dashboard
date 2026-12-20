@@ -40,7 +40,9 @@ def save(path, obj):
     tmp.replace(path)
 
 def nodes(team):
-    return {x['canonicalSessionName']: x for x in rig('ps','--nodes','--rig',team,'--full')}
+    from localrig import managed_nodes
+    rows = rig('ps','--nodes','--rig',team,'--full')
+    return {x['canonicalSessionName']: x for x in managed_nodes(rows)}
 
 def agy(x):
     return x.get('runtime') == 'agy-plain'

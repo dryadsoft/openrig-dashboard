@@ -41,8 +41,11 @@ def adapter_path():
     return trusted_executable(localrig.CONFIG / 'recover')
 
 
-def roster(cancel):
+def roster(cancel, *, all_local=False):
     rows = localrig.rig('ps', '--nodes', '-A', '--full', on_wait=cancel)
+    # A shared daemon restart or binary replacement also affects unmanaged seats.
+    if not all_local:
+        rows = localrig.managed_nodes(rows)
     result = {(row['rigName'], row['logicalId']): row for row in rows}
     if len(result) != len(rows):
         raise localrig.Notice('좌석 이름이 중복되어 복구를 보류했습니다')
@@ -250,7 +253,7 @@ def pending_only(items):
 def restart_stamp(cancel, summary=None):
     localrig.local_only(on_wait=cancel)
     pending_only(localrig.queue(on_wait=cancel))
-    rows = roster(cancel)
+    rows = roster(cancel, all_local=True)
     if not rows:
         raise localrig.Notice('좌석 목록을 확인할 수 없습니다')
     stamp = {}
@@ -319,7 +322,7 @@ def mac_start_command(hook, cancel):
     default = localrig.HOME / '.codex'
     command = [str(hook)]
     homes = set()
-    for row in roster(cancel).values():
+    for row in roster(cancel, all_local=True).values():
         if row.get('runtime')!='codex' or row.get('sessionStatus')!='running':
             continue
         name = row['canonicalSessionName']
@@ -721,7 +724,6 @@ def demand_identity(row):
 
 
 def demand_record(row):
-    import re
     name = row['canonicalSessionName']
     team = row['rigName']
     from mac_idle import is_worker_name

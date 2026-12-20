@@ -202,7 +202,7 @@ class ActivityTests(unittest.TestCase):
                 patch.object(recovery, "idle_bridge", return_value=None), patch.object(runtime_agy, "proof") as proof:
             agy.quiescent()
             local.assert_called_once_with()
-            roster.assert_called_once_with(None)
+            roster.assert_called_once_with(None, all_local=True)
             proof.assert_called_once_with(seat, "saved", None)
             seat["terminalActive"] = None
             agy.quiescent()

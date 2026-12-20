@@ -54,7 +54,7 @@ def header(data):
             '데몬  전용 경로 사용 중' if pinned else '데몬  전용 경로 미적용 · 재시작 필요']
 
 
-SECTIONS = {'master_pj':'Master $pj', 'codex':'Codex', 'codex_versions':'Codex 버전', 'codex_seats':'좌석 적용',
+SECTIONS = {'codex':'Codex', 'codex_versions':'Codex 버전', 'codex_seats':'좌석 적용',
             'agy_versions':'AGY 버전 관리', 'updates':'업데이트 관리', 'people':'세션 및 보류 관리', 'more':'고급 설정'}
 
 
@@ -74,7 +74,7 @@ def update_status(data, report):
 
 
 def parent_menu(section):
-    if section in ('codex_versions', 'codex_seats', 'master_pj'):
+    if section in ('codex_versions', 'codex_seats'):
         return 'codex', section
     if section in ('codex', 'agy_versions'):
         return 'updates', section
@@ -90,8 +90,6 @@ def section_title(section):
 
 
 def menu(data, report, held, section='', follow=''):
-    if section == 'master_pj':
-        return [('pj_status','연결 상태 확인'),('pj_repair','연결 복구'),('back','돌아가기')]
     if section == 'agy_versions':
         return [('agy_status','설치·배포 버전 확인'), ('agy_update','AGY 업데이트'),
                 ('agy_rollback','AGY 이전 버전 복원'), ('back','돌아가기')]
@@ -99,23 +97,17 @@ def menu(data, report, held, section='', follow=''):
         labels = [('codex', 'Codex  · '+update_status(data, report))]
         if report.agy:
             labels.append(('agy_versions', 'AGY'))
-        return labels + [('rig', 'OpenRig CLI 업데이트 확인'), ('compat', '런타임 호환성'),
+        return labels + [('rig', 'OpenRig CLI 업데이트 확인'),
                          ('back', '돌아가기')]
     if section in ('codex', 'codex_versions', 'codex_seats'):
         options = actions(data, report)
         seats = [(k, label) for k, label in options if k in ('diagnose', 'apply', 'restart')]
         if (seat_updates.directory()/'state.json').exists():
             seats.append(('update_history','좌석별 적용 기록'))
-            try:
-                if seat_updates.load()['pending']:
-                    seats.append(('cancel_updates','자동 재시도 취소'))
-            except (OSError,ValueError,KeyError):
-                pass
         if section == 'codex':
             labels = [('codex_versions', '버전 관리')]
             if seats:
                 labels.append(('codex_seats', '좌석 적용 및 복구'))
-            labels.append(('master_pj','Master $pj'))
         elif section == 'codex_seats':
             labels = seats or [('refresh', '적용할 좌석 없음 · 새로고침')]
         else:
@@ -260,10 +252,6 @@ def diagnose(data, output, progress):
             continue
         reason = fleet.plan_refusal(output, fleet.restart_command(seat), active)
         blocker = fleet.seat_blocker(r)
-        if fleet.dynamic(r['rigName']):
-            blocker = '동적 팀 실행 중'
-        elif r['rigName']=='team-master':
-            blocker = fleet.master_guard(targets,active) or blocker
         if blocker:
             lines.append(seat+' · '+blocker)
         if reason:
@@ -277,9 +265,6 @@ def diagnose(data, output, progress):
     return lines
 
 
-RETRY_NOTICE = '관리 서비스가 작업 중인 좌석을 24시간 내 유휴 시 자동 재시작합니다. 같은 대화와 버전에만 적용합니다.'
-
-
 def confirm(action,data, guided_run=False):
     current, installed, previous, pinned = data
     target = {'update':installed,'rollback':previous,'apply':current}[action]
@@ -290,8 +275,6 @@ def confirm(action,data, guided_run=False):
                   '오류  Cannot confirm --add-dir']
     if pinned or guided_run:
         lines.append('버전이 다른 유휴 좌석만 재시작합니다.')
-        if (seat_updates.TEAMS/'enabled').is_file():
-            lines.append(RETRY_NOTICE)
     else:
         lines.append('전용 버전만 변경합니다. 실행 중인 좌석은 유지합니다.')
     return lines
@@ -305,16 +288,8 @@ def execute(action,data,output,progress,cancel):
     target = {'update':installed,'rollback':previous,'apply':current}[action]
     if action=='update':
         progress(f'1/3  {target} 패키지 준비 및 무결성 확인 중')
-        import runtime_compat
-        if runtime_compat.managed():
-            versions.stage(versions.ROOT,target,launcher=False)
-            runtime_compat.require_verified(target)
-        else:
-            versions.stage(versions.ROOT,target)
+        versions.stage(versions.ROOT,target)
     if action=='apply' and pinned:
-        import runtime_compat
-        if runtime_compat.managed():
-            runtime_compat.require_verified(target)
         cancel()
         progress(f'전용 버전 {target} 실행 파일 확인 중')
         versions.verify_staged(versions.ROOT,target)
@@ -370,7 +345,7 @@ def guided(data, output, progress, cancel, approve, restart_first=False):
         recovery.restart_stamp(cancel, summary)
         if not approve('데몬 재시작 및 좌석 적용', summary + [
                 '이 장비의 연결이 잠시 끊깁니다.',
-                '복구 후 유휴 좌석에 Codex '+target+'을 적용합니다.', RETRY_NOTICE]):
+                '복구 후 유휴 좌석에 Codex '+target+'을 적용합니다.']):
             return ['데몬 재시작 취소 · 좌석 적용 대기'] + log, 'restart'
         if info() != current:
             raise localrig.Notice('버전 또는 데몬 상태 변경 · 다시 확인하세요.')

@@ -62,13 +62,13 @@ class MacRecoveryTests(unittest.TestCase):
             probe.write_text('#!/bin/sh\necho "$@"\nexit "${RESULT:-0}"\n')
             probe.chmod(0o700)
             with patch.object(mac.localrig,"RIG",str(probe)):
-                cmd = mac.viewer_command("orch-master@team-master","codex","w2E:p1")
+                cmd = mac.viewer_command("orch-lead@starter","codex","w2E:p1")
             self.assertLess(len(cmd.encode()),900)
             for code,count in ((0,1),(1,2)):
                 run = subprocess.run(shlex.split(cmd),capture_output=True,text=True,
                                      env={"PATH":"/bin:/usr/bin","RESULT":str(code)},timeout=6)
                 self.assertEqual(run.returncode,code)
-                self.assertEqual(run.stdout.splitlines(),["terminal attach orch-master@team-master"]*count)
+                self.assertEqual(run.stdout.splitlines(),["terminal attach orch-lead@starter"]*count)
 
     def test_invalid_target_never_opens_workspace(self):
         with patch.object(mac.localrig,"local_only"), patch.object(mac,"herdr_result") as api:
@@ -93,15 +93,15 @@ class MacRecoveryTests(unittest.TestCase):
             run.assert_called_once()
             self.assertEqual(run.call_args.args[3:6],("pane","run","w2:p1"))
 
-    def test_master_first_and_actual_pane_required(self):
-        seats = ["dev-build@team-one","orch-master@team-master"]
+    def test_stable_order_and_actual_pane_required(self):
+        seats = ["dev-build@team-one","orch-lead@starter"]
         roster = [dict(rigName=s.split("@")[1],canonicalSessionName=s,runtime="agy-plain",
                        sessionStatus="running") for s in seats]
         with patch.object(mac,"rows",return_value=roster), patch.object(mac,"output",
                 return_value='{"tmux":{"socketPath":"/mock/socket"}}'), \
                 patch.object(mac,"seat_panels") as panels,patch.object(mac,"open_viewer",
                 side_effect=["w2:p1","w3:p1"]) as opened,redirect_stdout(io.StringIO()):
-            panels.side_effect = [({},set()),({seats[0]:["w3:p1"],seats[1]:["other"]},set(seats))]
-            with self.assertRaisesRegex(RuntimeError,"orch-master"):
+            panels.side_effect = [({},set()),({seats[0]:["w2:p1"],seats[1]:["other"]},set(seats))]
+            with self.assertRaisesRegex(RuntimeError,"orch-lead"):
                 mac.show_missing()
-            self.assertEqual([c.args[0] for c in opened.call_args_list],seats[::-1])
+            self.assertEqual([c.args[0] for c in opened.call_args_list],seats)

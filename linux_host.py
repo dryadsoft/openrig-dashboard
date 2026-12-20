@@ -1,10 +1,11 @@
 """Local OpenRig adapter. Queue, launch and stop always use the installed CLI."""
 
 import datetime as dt
-import functools, hashlib, json, os, re, shutil, sqlite3, stat, subprocess, time
+import functools, hashlib, json, os, re, shutil, sqlite3, stat, subprocess
 from pathlib import Path
 from collections import defaultdict
 from contextlib import closing
+from localrig import managed_nodes
 
 HOME = Path.home()
 BASE = HOME / ".openrig/ops"
@@ -100,21 +101,7 @@ def roster_notice(q):
 
 
 def fleet():
-    # Dynamic seats can be materialized before their first session. Their
-    # lifecycle belongs to the dashboard. The persistent Master still needs
-    # the boot timer and its normal manual-stop protection.
-    owners = {}
-    nodes = []
-    for node in rig("ps", "--nodes", "-A"):
-        name = node["rigName"]
-        if re.fullmatch(r"team-[0-9a-f]{16}", name):
-            if name not in owners:
-                path = HOME / ".local/state/openrig-dashboard/teams/rigs" / name / "owner.json"
-                owners[name] = json.loads(path.read_text()) if path.is_file() else {}
-            owner = owners[name]
-            if owner.get("rigId") and owner["rigId"] == node["rigId"]:
-                continue
-        nodes.append(node)
+    nodes = managed_nodes(rig("ps", "--nodes", "-A"), HOME)
     result = {
         n["canonicalSessionName"]: n for n in nodes if n.get("canonicalSessionName")
     }
