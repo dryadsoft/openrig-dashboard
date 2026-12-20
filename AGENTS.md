@@ -6,9 +6,9 @@ OpenRig Dashboard is a local Herdr terminal plugin for Linux and macOS. All sour
 
 - `dashboard.py` draws the curses interface, handles keyboard input, and samples process usage.
 - `localrig.py` discovers local teams, resolves Lead roles, and queries the queue.
-- `projects.py` validates project folders, saves project selections, and prepares task requests.
+- `projects.py` validates project folders and saves project selections. The queue and blocked item views are read-only.
 - `herdr-plugin.toml` declares the plugin. `start.sh` launches it, while `install.sh` and `install.py` handle registration.
-- `test_dashboard.py` contains the unit tests. Add new runtime files to the explicit release list in `pack.py`.
+- `test_*.py` contains the unit tests. Add new runtime files to the explicit release list in `release_files.py`.
 
 ## Development and Packaging
 
