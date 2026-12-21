@@ -40,6 +40,7 @@ rig queue list -A --limit 1000 --json
 | Inspect blocked items | B, select an item, Enter. Both queue and blocked-item views are read-only. | Item ID, current state, reason. |
 | Attach | Enter on an existing seat. Ctrl+] detaches. | Correct seat and actual terminal. |
 | Select a folder | P, search, check the absolute path, Enter. Ctrl+D clears selection. | Selected path. The seat's working directory stays intact. |
+| Check a connected Codex Lead | Run `python3 -IB .codex/dashboard/lead_project.py --current` in the Lead's directory and check trust in `/hooks`. | Use the `selected` path for new requests. Only `unset` permits the fallback. Reselect on `invalid`. Keep existing assignments on their original paths. |
 | Register folders | P → + or Ctrl+F within an explicit scan scope. Space marks, Tab reviews, F2 saves. | Confirm catalog entries. Unregistering preserves directories on disk. |
 | Wake or stop a seat | W wakes a restorable seat. S stops an eligible idle worker. | Running readiness or stopped state and wake registration. |
 | Stop idle workers in bulk | A, review eligible local workers, confirm with Y. Leads and Kernel are excluded. | Full target list, effects on attachments, wake instructions, results and exclusions. |

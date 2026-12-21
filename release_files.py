@@ -1,7 +1,7 @@
 """Explicit shared allowlist for installation and the source ZIP."""
 PAIRED = """
 agy_versions dashboard linux_idle mac_idle mac_recovery management
-project_browser project_grid project_picker projects recovery
+lead_project project_browser project_grid project_picker projects recovery
 seat_updates service_entry versions
 """.split()
 FILES = """

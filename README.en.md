@@ -192,7 +192,30 @@ Press `P` for one column below 80 terminal cells, two from 80 and three from 120
 
 In the browser or scan results, use Space to toggle folders, Tab to review and Ctrl+A/D to mark or unmark filtered rows. F2 or Ctrl+S saves, Esc discards staged changes. Removing registrations requires confirmation. Scans run only on request and stop at 3,000 directories, 50,000 entries or depth 15.
 
-**Storage** · Registered folders are stored in `~/.config/openrig-dashboard/projects.json`. Selection applies across teams on this host and leaves each seat's working directory intact. Use the catalog to look up folder paths.
+**Storage** · Teams on this host share the selection in `~/.config/openrig-dashboard/projects.json`. When sharing a catalog with `pj`, the picker also reads registrations from `$XDG_CONFIG_HOME/my-tui/config.json` (default `~/.config/my-tui/config.json`). Each seat keeps its working directory and permissions.
+
+### Use the selection in a Codex Lead
+
+After connecting a Lead as described below, choose a project with `P` and `Enter`, attach to the Lead and ask for work. Each new request uses the latest selection, even in the same conversation. Explicit targets and verified caller projects take precedence. Ongoing work and follow-ups keep their existing paths. `P` then `Ctrl+D` restores the default. Select again if a folder has moved or its registration disappeared.
+
+1. Copy `lead_project.py`, `projects.py` and `localrig.py` from this release into `.codex/dashboard/` under the Lead's operating directory. Preserve existing user files. Refresh all three files together when updating this integration.
+2. Add the following group to the Lead's `.codex/hooks.json`. Preserve existing `UserPromptSubmit` groups. Substitute the actual operating directory and seat address, then inspect and trust the command in the Lead's `/hooks` menu.
+
+```json
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {"hooks": [{
+        "type": "command",
+        "command": "python3 -IB \"$HOME/.local/share/openrig/lead/.codex/dashboard/lead_project.py\" --hook orch-lead@starter",
+        "timeout": 5
+      }]}
+    ]
+  }
+}
+```
+
+3. In the Lead's instructions, require a fresh `python3 -IB .codex/dashboard/lead_project.py --current` from its operating directory whenever this turn lacks a selection context. Use the returned path for `selected`. Only `unset` permits the fallback. Ask for clarification on `invalid` or read failure. The hook never creates work or sends terminal input.
 
 ## Local behavior
 

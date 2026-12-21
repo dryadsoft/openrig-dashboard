@@ -199,7 +199,30 @@ Linux에서는 사용자가 설치한 실행 파일 ~/.config/openrig-dashboard/
 
 폴더 탐색과 검색 결과에서 Space로 여러 폴더를 체크하고 Tab으로 확인합니다. Ctrl+A/D는 필터에 맞는 항목을 일괄 체크하거나 해제합니다. F2 또는 Ctrl+S로 저장하고 Esc로 저장 전 변경을 취소합니다. 등록 해제는 확인이 필요합니다. 자동 검색은 직접 시작할 때만 최대 3,000개 폴더와 50,000개 항목, 깊이 15까지 확인합니다.
 
-**저장 범위** · 등록된 폴더는 `~/.config/openrig-dashboard/projects.json`에 저장합니다. 선택은 이 기기의 팀에 공통이며 좌석의 실행 폴더를 바꾸지 않습니다. 등록과 선택은 경로를 확인하기 위한 기능입니다.
+**저장 범위** · 이 기기의 팀은 `~/.config/openrig-dashboard/projects.json`에 저장한 선택을 공유합니다. `pj`와 목록을 공유하면 등록 정보는 `$XDG_CONFIG_HOME/my-tui/config.json`(기본 `~/.config/my-tui/config.json`)에서도 읽습니다. 선택해도 좌석의 실행 폴더와 쓰기 권한은 유지됩니다.
+
+### Codex Lead에서 선택한 프로젝트로 작업하기
+
+아래 연결을 한 Lead에서는 `P → 프로젝트 → Enter`로 선택하고 Lead에 접속해 새 작업을 요청하세요. 같은 대화에서도 요청마다 최신 선택을 확인합니다. 직접 지정한 대상과 확인된 호출 프로젝트가 우선하며 진행 중인 작업과 후속 요청은 기존 경로를 유지합니다. `P → Ctrl+D`는 기본값으로 돌아갑니다. 등록이 풀리거나 경로가 바뀌면 다시 선택하세요.
+
+1. Lead 운영 폴더의 `.codex/dashboard/`에 이 배포본의 `lead_project.py`, `projects.py`, `localrig.py`를 함께 복사합니다. 기존 사용자 파일은 보존하세요. 연결 코드를 업데이트할 때도 세 파일을 함께 교체합니다.
+2. 해당 Lead의 `.codex/hooks.json`에 아래 그룹을 추가합니다. 기존 `UserPromptSubmit` 그룹은 유지합니다. 예시의 운영 폴더와 좌석 주소를 실제 값으로 바꾸고, Lead의 `/hooks`에서 명령을 검토한 뒤 신뢰합니다.
+
+```json
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {"hooks": [{
+        "type": "command",
+        "command": "python3 -IB \"$HOME/.local/share/openrig/lead/.codex/dashboard/lead_project.py\" --hook orch-lead@starter",
+        "timeout": 5
+      }]}
+    ]
+  }
+}
+```
+
+3. Lead 지침에 이번 요청의 선택 정보가 없을 때마다 운영 폴더에서 `python3 -IB .codex/dashboard/lead_project.py --current`를 실행하도록 적어 두세요. `selected`이면 반환된 경로를 사용하고, `unset`일 때만 기본값을 사용합니다. `invalid`나 읽기 오류가 발생하면 경로를 확인합니다. 훅은 작업을 생성하거나 터미널에 입력하지 않습니다.
 
 ## 운영 참고
 
