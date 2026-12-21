@@ -201,34 +201,49 @@ class SeatTerminal(unittest.TestCase):
         with patch.object(d.os, 'read', return_value=b'\x1d'):
             self.assertEqual(d.terminal_input(), b'')
 
-    def test_lead_escape_is_forwarded_without_a_timeout(self):
-        for data in (b'\x1b', b'\x1b\x1b', b'abc\x1b', b'\x1b[A', b'\x1b[200~text\x1b[201~'):
-            with self.subTest(data=data), patch.object(d.os, 'read', return_value=data), \
-                 patch.object(d.select, 'select') as wait:
-                self.assertEqual(d.terminal_input(pass_escape=True), data)
-                wait.assert_not_called()
+    def test_lead_escape_closes_without_interrupting_work(self):
+        for screen in ('', '› Ask Codex to do anything', 'Working (esc to interrupt)',
+                       'enter review · esc close\n› /hooks\nlead · Context 5% used',
+                       'enter confirm · esc skip', '› esc back'):
+            with self.subTest(screen=screen), patch.object(d.os, 'read', return_value=b'\x1b'), \
+                 patch.object(d.select, 'select', return_value=([], [], [])), \
+                 patch.object(p, 'run', return_value=screen), self.assertRaises(d.CloseDashboard):
+                d.terminal_input(lead_session='lead@test')
+
+    def test_lead_capture_failure_closes_popup(self):
+        for error in (OSError(), d.subprocess.TimeoutExpired('tmux', 0.25)):
+            with patch.object(p, 'run', side_effect=error):
+                self.assertFalse(d.lead_menu_open('lead@test'))
+
+    def test_lead_input_skips_screen_check_for_sequences(self):
+        for data in (b'\x1b[A', b'\x1bOP', b'\x1b[200~text\x1b[201~', '한글'.encode()):
+            with patch.object(d.os, 'read', return_value=data), patch.object(p, 'run') as capture:
+                self.assertEqual(d.terminal_input(lead_session='lead@test'), data)
+                capture.assert_not_called()
 
     def test_lead_ctrl_c_still_closes_the_popup(self):
         with patch.object(d.os, 'read', return_value=b'\x03'), self.assertRaises(d.CloseDashboard):
-            d.terminal_input(pass_escape=True)
+            d.terminal_input(lead_session='lead@test')
 
-    def test_escape_in_hooks_preserves_lead_terminal_until_detach(self):
+    def test_escape_in_hooks_returns_to_chat_then_closes_only_popup(self):
         lead = ('app-loop', 'product.lead')
-        keyboard, terminal = ([0], [], []), ([7], [], [])
-        events = [keyboard, terminal, keyboard, terminal, keyboard, keyboard]
-        menu = b'Hooks\r\n> UserPromptSubmit\r\nenter details / esc close'
-        prompt = b'> Ask Codex to do anything'
+        row = dict(sessionStatus='running', runtime='codex', canonicalSessionName='product-lead@app-loop')
+        screens = ['space/enter toggle · esc back\n\n', 't trust all · enter review · esc close',
+                   '› Ask Codex to do anything\nlead · Context 0% used']
+        events = [([0], [], []), ([], [], [])] * len(screens)
         with patch.object(d, 'leaders', {lead}), patch.object(d, 'c'), \
-             patch.object(d, 'verified', return_value={'sessionStatus':'running'}), \
+             patch.object(d, 'verified', return_value=row), \
+             patch.object(p, 'run', side_effect=screens) as capture, \
              patch.object(d, 'termios'), patch.object(d, 'tty'), \
              patch.object(d, 'signal'), patch.object(d, 'fcntl'), \
              patch.object(d.pty, 'fork', return_value=(1234, 7)), \
              patch.object(d.select, 'select', side_effect=events), \
              patch.object(d, 'os') as system:
-            system.read.side_effect = [b'/hooks\r', menu, b'\x1b', prompt, b'next', b'\x1d']
-            d.attach(lead)
-            self.assertEqual([call.args for call in system.write.call_args_list],
-                             [(7, b'/hooks\r'), (1, menu), (7, b'\x1b'), (1, prompt), (7, b'next')])
+            system.read.return_value = b'\x1b'
+            with self.assertRaises(d.CloseDashboard):
+                d.attach(lead)
+            capture.assert_called_with('tmux', 'capture-pane', '-pt', '=product-lead@app-loop:', timeout=0.25)
+            self.assertEqual([call.args for call in system.write.call_args_list], [(7, b'\x1b')] * 2)
             system.close.assert_called_once_with(7)
             system.waitpid.assert_called_once_with(1234, 0)
 

@@ -3,6 +3,7 @@
 import curses as c
 import http.client
 import fcntl, os, pty, select, signal, subprocess, sys
+import re
 import termios, time, tty, unicodedata
 from collections import deque
 from contextlib import contextmanager, ExitStack
@@ -321,7 +322,17 @@ def batch_stop(win):
     return summary
 
 
-def terminal_input(*, pass_escape=False):
+def lead_menu_open(session):
+    # Only inspect the visible footer. History may contain old menu instructions.
+    try:
+        screen = policy.run('tmux', 'capture-pane', '-pt', '=' + session + ':', timeout=0.25)
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        return False
+    footer = screen.rstrip().split('\n')[-1].strip().lower()
+    return bool(re.search(r'(?:^|[·/]\s*)esc (?:to )?(?:back|close|cancel|dismiss|exit)$', footer))
+
+
+def terminal_input(*, lead_session=None):
     """Let the Lead handle Esc in its own menus while retaining popup shortcuts."""
     data = os.read(0, 8192)
     while data:
@@ -329,10 +340,12 @@ def terminal_input(*, pass_escape=False):
             raise CloseDashboard
         if b'\x1d' in data:
             return b''
-        if pass_escape or not data.endswith(b'\x1b'):
+        if not data.endswith(b'\x1b'):
             return data
         # SSH can split a cursor or function key just after its Esc prefix.
         if not select.select([0], [], [], ESCAPE_DELAY_MS / 1000)[0]:
+            if lead_session and data == b'\x1b' and lead_menu_open(lead_session):
+                return data
             raise CloseDashboard
         more = os.read(0, 8192)
         if not more:
@@ -342,8 +355,9 @@ def terminal_input(*, pass_escape=False):
 
 
 def attach(k, on_wait=None):
-    if not running(verified(k,on_wait)): raise Notice('먼저 W로 호출하세요')
-    pass_escape = k in leaders
+    row = verified(k, on_wait)
+    if not running(row): raise Notice('먼저 W로 호출하세요')
+    lead_session = row['canonicalSessionName'] if k in leaders and row.get('runtime') == 'codex' else None
     # Only the temporary client owns this PTY. The seat has its own terminal.
     c.def_prog_mode()
     c.endwin()
@@ -362,7 +376,7 @@ def attach(k, on_wait=None):
         tty.setraw(0)
         while True:
             for src in select.select([0,fd],[],[])[0]:
-                data=terminal_input(pass_escape=pass_escape) if src==0 else os.read(fd,8192)
+                data=terminal_input(lead_session=lead_session) if src==0 else os.read(fd,8192)
                 if not data: return
                 os.write(fd if src==0 else 1,data)
     except OSError: pass
@@ -683,7 +697,7 @@ def draw(win,data,idx,queue_mode,pos,msg,project=None,connection=None):
         if keys:
             put(win,h-4,1,address(keys[idx]),3)
             if not msg:
-                hint = ('접속 후 Esc 뒤로  Ctrl+] 목록  Ctrl+C 닫기' if keys[idx] in leaders
+                hint = ('Esc 닫기(메뉴 뒤로)  Ctrl+] 목록  Ctrl+C 닫기' if keys[idx] in leaders
                         else '접속 후 Ctrl+] 목록 · Esc / Ctrl+C 닫기')
                 put(win,h-3,1,hint,3)
         else: put(win,5,1,'표시할 로컬 작업 좌석이 없습니다.',3)
