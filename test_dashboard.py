@@ -190,7 +190,7 @@ class Tests(unittest.TestCase):
             self.assertFalse(d.keys)
 
 class SeatTerminal(unittest.TestCase):
-    def test_close_keys_do_not_reach_seat(self):
+    def test_worker_close_keys_do_not_reach_seat(self):
         for key in (b'\x1b', b'\x1b\x1b', b'\x03', b'abc\x03', b'abc\x1b'):
             with self.subTest(key=key), patch.object(d.os, 'read', return_value=key), \
                  patch.object(d.select, 'select', return_value=([], [], [])):
@@ -200,6 +200,37 @@ class SeatTerminal(unittest.TestCase):
     def test_detach_is_not_close(self):
         with patch.object(d.os, 'read', return_value=b'\x1d'):
             self.assertEqual(d.terminal_input(), b'')
+
+    def test_lead_escape_is_forwarded_without_a_timeout(self):
+        for data in (b'\x1b', b'\x1b\x1b', b'abc\x1b', b'\x1b[A', b'\x1b[200~text\x1b[201~'):
+            with self.subTest(data=data), patch.object(d.os, 'read', return_value=data), \
+                 patch.object(d.select, 'select') as wait:
+                self.assertEqual(d.terminal_input(pass_escape=True), data)
+                wait.assert_not_called()
+
+    def test_lead_ctrl_c_still_closes_the_popup(self):
+        with patch.object(d.os, 'read', return_value=b'\x03'), self.assertRaises(d.CloseDashboard):
+            d.terminal_input(pass_escape=True)
+
+    def test_escape_in_hooks_preserves_lead_terminal_until_detach(self):
+        lead = ('app-loop', 'product.lead')
+        keyboard, terminal = ([0], [], []), ([7], [], [])
+        events = [keyboard, terminal, keyboard, terminal, keyboard, keyboard]
+        menu = b'Hooks\r\n> UserPromptSubmit\r\nenter details / esc close'
+        prompt = b'> Ask Codex to do anything'
+        with patch.object(d, 'leaders', {lead}), patch.object(d, 'c'), \
+             patch.object(d, 'verified', return_value={'sessionStatus':'running'}), \
+             patch.object(d, 'termios'), patch.object(d, 'tty'), \
+             patch.object(d, 'signal'), patch.object(d, 'fcntl'), \
+             patch.object(d.pty, 'fork', return_value=(1234, 7)), \
+             patch.object(d.select, 'select', side_effect=events), \
+             patch.object(d, 'os') as system:
+            system.read.side_effect = [b'/hooks\r', menu, b'\x1b', prompt, b'next', b'\x1d']
+            d.attach(lead)
+            self.assertEqual([call.args for call in system.write.call_args_list],
+                             [(7, b'/hooks\r'), (1, menu), (7, b'\x1b'), (1, prompt), (7, b'next')])
+            system.close.assert_called_once_with(7)
+            system.waitpid.assert_called_once_with(1234, 0)
 
     def test_escape_sequences_and_typing_pass_through(self):
         for data in (b'\x1b[A', b'\x1bOP', b'\x1b[200~paste\x1b[201~', '한글 qX'.encode()):
@@ -211,7 +242,7 @@ class SeatTerminal(unittest.TestCase):
              patch.object(d.select, 'select', return_value=([0], [], [])):
             self.assertEqual(d.terminal_input(), b'\x1b[B')
 
-    def test_attach_closes_only_the_temporary_client(self):
+    def test_worker_attach_closes_only_the_temporary_client(self):
         for key in (b'\x1b', b'\x03'):
             with self.subTest(key=key), patch.object(d, 'c') as curses, \
                  patch.object(d, 'verified', return_value={'sessionStatus':'running'}), \
@@ -222,7 +253,7 @@ class SeatTerminal(unittest.TestCase):
                  patch.object(d, 'os') as system:
                 system.read.return_value = key
                 with self.assertRaises(d.CloseDashboard):
-                    d.attach(('example', 'lead'))
+                    d.attach(('example', 'dev.build'))
                 system.write.assert_not_called()
                 system.close.assert_called_once_with(7)
                 system.waitpid.assert_called_once_with(1234, 0)

@@ -155,7 +155,8 @@ herdr plugin action invoke local.openrig.open
 | `Ctrl+B`, `d` | Open with the default prefix, then lowercase d |
 | ↑ ↓ or `k` `j` | Select a seat or job |
 | `Enter` | Attach to the selected seat’s terminal or view job details in the queue |
-| `Esc` or `Ctrl+C` | While attached, close the popup without sending the key to the seat |
+| `Esc` | Forward to the attached Lead to go back one menu level. On a worker, close the popup. |
+| `Ctrl+C` | Close the popup without sending the key to the attached seat |
 | `Ctrl+]` | Detach and return to the popup |
 | `W` | Wake a seat with a valid restore plan |
 | `A` | Review eligible local Codex and AGY workers and confirm batch stop with Y |
@@ -173,7 +174,7 @@ Brief activity without linked work initially shows as 확인 중. Stop checks us
 
 An optional user-owned executable at ~/.config/openrig-dashboard/idle-bridge integrates an existing Linux rig-idle service. The dashboard calls prepare and register under the idle lock. The host verifies session identity and the stop event before enabling wake. See the service migration instructions below to connect the bundled logic to an existing timer.
 
-Pressing `Enter` in the seat list connects to the actual terminal. Ordinary input goes to that seat. Use `Ctrl+]` to detach and return to the seat list. Press `Esc` on its own or `Ctrl+C` to close the popup.
+Pressing `Enter` in the seat list connects to the actual terminal. Ordinary input goes to that seat. In a Lead's `/hooks` menu, `Esc` returns to the same conversation. In a submenu, it goes back one level. Use `Ctrl+]` to return to the seat list or `Ctrl+C` to close the popup.
 
 ## Select a project
 

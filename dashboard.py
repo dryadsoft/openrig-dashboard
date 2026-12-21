@@ -321,15 +321,15 @@ def batch_stop(win):
     return summary
 
 
-def terminal_input():
-    """Handle popup shortcuts before any raw input reaches the seat."""
+def terminal_input(*, pass_escape=False):
+    """Let the Lead handle Esc in its own menus while retaining popup shortcuts."""
     data = os.read(0, 8192)
     while data:
         if b'\x03' in data:
             raise CloseDashboard
         if b'\x1d' in data:
             return b''
-        if not data.endswith(b'\x1b'):
+        if pass_escape or not data.endswith(b'\x1b'):
             return data
         # SSH can split a cursor or function key just after its Esc prefix.
         if not select.select([0], [], [], ESCAPE_DELAY_MS / 1000)[0]:
@@ -343,6 +343,7 @@ def terminal_input():
 
 def attach(k, on_wait=None):
     if not running(verified(k,on_wait)): raise Notice('먼저 W로 호출하세요')
+    pass_escape = k in leaders
     # Only the temporary client owns this PTY. The seat has its own terminal.
     c.def_prog_mode()
     c.endwin()
@@ -361,7 +362,7 @@ def attach(k, on_wait=None):
         tty.setraw(0)
         while True:
             for src in select.select([0,fd],[],[])[0]:
-                data=terminal_input() if src==0 else os.read(fd,8192)
+                data=terminal_input(pass_escape=pass_escape) if src==0 else os.read(fd,8192)
                 if not data: return
                 os.write(fd if src==0 else 1,data)
     except OSError: pass
@@ -682,7 +683,9 @@ def draw(win,data,idx,queue_mode,pos,msg,project=None,connection=None):
         if keys:
             put(win,h-4,1,address(keys[idx]),3)
             if not msg:
-                put(win,h-3,1,'접속 후 Ctrl+] 목록 · Esc / Ctrl+C 닫기',3)
+                hint = ('접속 후 Esc 뒤로  Ctrl+] 목록  Ctrl+C 닫기' if keys[idx] in leaders
+                        else '접속 후 Ctrl+] 목록 · Esc / Ctrl+C 닫기')
+                put(win,h-3,1,hint,3)
         else: put(win,5,1,'표시할 로컬 작업 좌석이 없습니다.',3)
         put(win,h-2,1,'Enter 접속  W 호출  S 휴면  P 프로젝트'+('  L 연결' if w>=52 else ''),1)
         put(win,h-1,1,'A 일괄 휴면  ↑↓ 이동  Tab 큐  R 갱신  X 닫기',1)
