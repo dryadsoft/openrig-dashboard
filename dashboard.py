@@ -9,6 +9,8 @@ from contextlib import contextmanager, ExitStack
 from pathlib import Path
 
 import projects
+import project_link
+import project_panel
 import recovery
 import runtime_agy
 import runtime_registry as runtimes
@@ -598,12 +600,12 @@ def ask(win,title,body=None,*,mode='confirm'):
             return key in ('Y','y')
     finally: win.timeout(250)
 
-def pick_project(win, current):
+def pick_project(win, current, *, report=False):
     import project_picker
-    return project_picker.pick(win, current, ui=sys.modules[__name__])
+    return project_picker.pick(win, current, ui=sys.modules[__name__], report=report)
 
 
-def draw(win,data,idx,queue_mode,pos,msg,project=None):
+def draw(win,data,idx,queue_mode,pos,msg,project=None,connection=None):
     seats,jobs,stats=data
     h,w=win.getmaxyx()
     win.erase()
@@ -620,9 +622,16 @@ def draw(win,data,idx,queue_mode,pos,msg,project=None):
         win.refresh()
         return
     label=project or '미선택'
-    if project and clip(label,w-16)!=label:
+    available=w-16
+    if connection:
+        status,color=project_link.LABELS[connection]
+        suffix=('L 연결  ' if w>=70 else 'L ')+status
+        x=w-2-sum(map(width,suffix))
+        put(win,2,x,suffix,color,True)
+        available=x-15
+    if project and clip(label,available)!=label:
         label='…/'+Path(project).name
-    put(win,2,1,'P 프로젝트  '+label,1,True)
+    put(win,2,1,'P 프로젝트  '+clip(label,available),1,True)
     if queue_mode:
         put(win,3,1,'작업 큐 · 읽기 전용   /   B 전체 보류',1,True)
         if not jobs: put(win,5,2,'열린 작업이 없습니다.',3)
@@ -675,7 +684,7 @@ def draw(win,data,idx,queue_mode,pos,msg,project=None):
             if not msg:
                 put(win,h-3,1,'접속 후 Ctrl+] 목록 · Esc / Ctrl+C 닫기',3)
         else: put(win,5,1,'표시할 로컬 작업 좌석이 없습니다.',3)
-        put(win,h-2,1,'Enter 접속  W 호출  S 휴면  P 프로젝트',1)
+        put(win,h-2,1,'Enter 접속  W 호출  S 휴면  P 프로젝트'+('  L 연결' if w>=52 else ''),1)
         put(win,h-1,1,'A 일괄 휴면  ↑↓ 이동  Tab 큐  R 갱신  X 닫기',1)
     if msg: put(win,h-3,1,msg,4,True)
     win.refresh()
@@ -1070,11 +1079,10 @@ def main(win):
     queue_mode=False
     data=None
     msg=''
-    try:
-        project,_=projects.load()
-    except Notice as exc:
-        project=None
-        msg=str(exc)
+    project=None
+    link=project_link.Connection()
+    link_for=connection=None
+    force=False
     due=0
     valid=False
     put(win,1,2,'좌석 확인 중…   Esc / X 닫기',1)
@@ -1094,8 +1102,32 @@ def main(win):
             except Exception as exc:
                 valid=False
                 msg='조회 실패 · '+(str(exc) if isinstance(exc,Notice) else type(exc).__name__)
+            try:
+                project,_=projects.load()
+                if project:
+                    projects.check_folder(project)
+            except (Notice, OSError) as exc:
+                project=None
+                msg=str(exc)
+            link_for=None
             due=time.monotonic()+5
-        if data: draw(win,data,idx,queue_mode,pos,msg,project)
+        selected=keys[idx] if data and keys else None
+        if not (selected and project and valid):
+            connection=None
+        else:
+            try:
+                link_key=project_link.lead_key(selected,leaders)
+                if link_key != link_for:
+                    with win.responsive_wait() as poll:
+                        connection=link.label(link_key,roster,poll,force)
+                    link_for=link_key
+                    force=False
+            except Notice:
+                link_for=None
+                connection='choose'
+            except CloseDashboard:
+                return
+        if data: draw(win,data,idx,queue_mode,pos,msg,project,connection)
         else:
             put(win,0,1,'M 복구·업데이트   R 재시도   X 닫기',1,True)
             put(win,3,1,msg,4)
@@ -1123,17 +1155,24 @@ def main(win):
             due=0
             win.clear()
             continue
-        if key=='r': due=0
-        if key=='p':
+        if key=='r':
+            due=0
+            force=True
+        if key in ('p','l'):
             try:
-                project=pick_project(win,project)
+                confirmed=True
+                if key=='p':
+                    project,confirmed=pick_project(win,project,report=True)
                 msg=''
+                if confirmed and valid and selected:
+                    msg=project_panel.connect(win,sys.modules[__name__],link,selected,project,
+                                              automatic=key=='p')
+                elif confirmed:
+                    msg='Lead 조회 후 L로 연결하세요'
+            except CloseDashboard:
+                msg='연결 화면을 닫았습니다 · L로 이어서 확인하세요'
             except (Notice,OSError) as exc:
                 msg=str(exc)
-                try:
-                    project,_=projects.load()
-                except Notice:
-                    project=None
             due=0
             continue
         if not data or not keys: continue

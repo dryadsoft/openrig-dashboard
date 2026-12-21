@@ -38,6 +38,16 @@ class Picker(unittest.TestCase):
         win.timeout.assert_called_with(250)
         return result
 
+    def test_connection_prompt_only_follows_explicit_selection(self):
+        win = Mock()
+        win.getmaxyx.return_value = (16, 96)
+        projects.save(self.paths[0], self.paths)
+        with patch.object(d, 'put'):
+            for key, result in [('\x1b', (self.paths[0], False)), ('\n', (self.paths[0], True)),
+                                ('\x04', (None, False))]:
+                win.get_wch.side_effect = [key]
+                self.assertEqual(d.pick_project(win, self.paths[0], report=True), result)
+
     def test_search_and_select(self):
         chosen = self.pick('ㅎ', 'ㄱ', '\n')
         self.assertEqual(chosen, self.paths[0])

@@ -162,7 +162,8 @@ herdr plugin action invoke local.openrig.open
 | `S` | Stop an idle, unattached worker after confirmation |
 | `M` | Open recovery and runtime update management |
 | `B` | Inspect blocked jobs, including Kernel |
-| `P` | Find, select or add a project |
+| `P` | Find or select a project and connect a Lead on first use |
+| `L` | Check the current team’s connection or resume approval |
 | ← → | Page through a long confirmation |
 | `Tab` | Toggle seats and active jobs |
 | `R` | Refresh now |
@@ -196,26 +197,21 @@ In the browser or scan results, use Space to toggle folders, Tab to review and C
 
 ### Use the selection in a Codex Lead
 
-After connecting a Lead as described below, choose a project with `P` and `Enter`, attach to the Lead and ask for work. Each new request uses the latest selection, even in the same conversation. Explicit targets and verified caller projects take precedence. Ongoing work and follow-ups keep their existing paths. `P` then `Ctrl+D` restores the default. Select again if a folder has moved or its registration disappeared.
+1. Highlight a Lead, press `P`, then select a project with `Enter`. With a teammate highlighted, Dashboard only selects a Lead automatically if the team has exactly one.
+2. On first use, check the Lead, project, profile and operating directory under **프로젝트 연결**. Press `Enter` to install the integration for that Lead. `Esc` defers setup and keeps the selection.
+3. Review the **OpenRig · 선택 프로젝트 전달** command in **Codex 승인**. Press lowercase `t` to trust that hook. Dashboard finds the exact handler in a separate Codex review screen, relays your key and checks the saved approval. It never sends keys to your live Lead or approves all hooks.
+4. After setup, switch projects with `P` and `Enter`. Each new request uses the latest selection. Explicit targets and verified caller projects take priority. Ongoing tasks and follow-ups retain their paths. Clear the selection with `P` then `Ctrl+D`.
 
-1. Copy `lead_project.py`, `projects.py` and `localrig.py` from this release into `.codex/dashboard/` under the Lead's operating directory. Preserve existing user files. Refresh all three files together when updating this integration.
-2. Add the following group to the Lead's `.codex/hooks.json`. Preserve existing `UserPromptSubmit` groups. Substitute the actual operating directory and seat address, then inspect and trust the command in the Lead's `/hooks` menu.
+The header shows the current team's connection. Press `L` for details or `R` to refresh.
 
-```json
-{
-  "hooks": {
-    "UserPromptSubmit": [
-      {"hooks": [{
-        "type": "command",
-        "command": "python3 -IB \"$HOME/.local/share/openrig/lead/.codex/dashboard/lead_project.py\" --hook orch-lead@starter",
-        "timeout": 5
-      }]}
-    ]
-  }
-}
-```
+| Status | Next step |
+|---|---|
+| 미연결 / 승인 필요 | Press `L` to connect or resume approval. |
+| 연결됨 | The profile's hook and approval are verified. Ask the Lead which project is current to check delivery. |
+| 재시작 대기 / 호출 대기 | The running seat predates installation or the seat is stopped. Finish active work before restarting with the same conversation, or wake the stopped Lead. Specify the project path until then. |
+| 설정 확인 / 훅 미감지 / 사용 중지 | Check `L` for details. If necessary, compare the `lead_project.py` command and seat address under the Lead’s `/hooks → UserPromptSubmit`. |
 
-3. In the Lead's instructions, require a fresh `python3 -IB .codex/dashboard/lead_project.py --current` from its operating directory whenever this turn lacks a selection context. Use the returned path for `selected`. Only `unset` permits the fallback. Ask for clarification on `invalid` or read failure. The hook never creates work or sends terminal input.
+Existing approved unnamed handlers are preserved to avoid a second review. A new connection copies three files into the Lead's `.codex/dashboard/` and appends a handler to `.codex/hooks.json` after backing up existing settings in the same folder. Shared operating directories and conflicting files block installation. Selection is shared on this host. Approval is checked per Lead profile. Setup leaves seats running and preserves their write permissions.
 
 ## Local behavior
 

@@ -2,6 +2,7 @@
 PAIRED = """
 agy_versions dashboard linux_idle mac_idle mac_recovery management
 lead_project project_browser project_grid project_picker projects recovery
+project_hook project_inventory project_link project_panel project_review
 seat_updates service_entry versions
 """.split()
 FILES = """

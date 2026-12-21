@@ -167,7 +167,7 @@ def choose(win, current, ui):
         render(win, ui, cat, rows, focus, marked, query)
         key = win.get_wch()
         if key in CANCEL:
-            return cat.selected
+            return cat.selected, False
         if key in ('?', c.KEY_F1):
             i = menu(win, ui, '프로젝트 관리', [title for _, title in ACTIONS])
             if i is None:
@@ -188,7 +188,7 @@ def choose(win, current, ui):
             if selected:
                 projects.check_folder(selected)
             cat.commit(cat.entries, cat.color, selected)
-            return selected
+            return selected, selected is not None
         elif key in ('+', '\x06', '\x18'):
             old = {e['path']: e for e in cat.entries}
             if key == '\x18':
@@ -212,7 +212,7 @@ def choose(win, current, ui):
             if entries != cat.entries or quick:
                 cat.commit(entries, cat.color, quick or (cat.selected if cat.selected in paths else None))
             if quick:
-                return quick
+                return quick, True
             focus = next((p for p in paths if p not in old), focus)
             marked.clear()
             query = ''
@@ -231,7 +231,7 @@ def choose(win, current, ui):
             focus = ''
 
 
-def pick(win, current, *, ui):
+def pick(win, current, *, ui, report=False):
     # Raw mode prevents terminal flow control from swallowing Ctrl+S.
     try:
         c.savetty()
@@ -239,7 +239,8 @@ def pick(win, current, *, ui):
     except c.error:
         pass
     try:
-        return choose(win, current, ui)
+        selected, confirmed = choose(win, current, ui)
+        return (selected, confirmed) if report else selected
     finally:
         try:
             c.noraw()
