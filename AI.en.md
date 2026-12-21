@@ -2,7 +2,7 @@
 
 [AI 한국어](AI.md) · [User guide](README.en.md) · [사람용 한국어](README.md) · [AI installation steps](README.en.md#ai-install)
 
-This guide covers version 3.1.1 of the Herdr plugin `local.openrig`. Use it to inspect and manage existing local OpenRig seats. Follow the installation steps for setup or keyboard bindings. If the host previously used unattended team features, read the [upgrade guide](UPGRADE.md) before updating. Preserve its work, sessions and history.
+This guide covers version 3.1.2 of the Herdr plugin `local.openrig`. Use it to inspect and manage existing local OpenRig seats. Follow the installation steps for setup or keyboard bindings. If the host previously used unattended team features, read the [upgrade guide](UPGRADE.md) before updating. Preserve its work, sessions and history.
 
 ## 1. Establish scope and identity
 
