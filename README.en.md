@@ -4,7 +4,7 @@
 
 # OpenRig Dashboard
 
-**Linux & macOS** · Herdr TUI · v3.0.0
+**Linux & macOS** · Herdr TUI · v3.0.1
 
 Open a popup in Herdr to inspect existing local OpenRig seats, attach to terminals, sleep or wake workers, recover sessions and manage versions. The dashboard lists existing teams and Leads. Active queue and blocked-item views are read-only. The interface uses Korean labels.
 
