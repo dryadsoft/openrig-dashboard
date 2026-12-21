@@ -4,7 +4,7 @@
 
 # OpenRig Dashboard
 
-**Linux 및 Mac 지원** · Herdr TUI · v3.1.0
+**Linux 및 Mac 지원** · Herdr TUI · v3.1.1
 
 Herdr에서 이 컴퓨터의 기존 OpenRig 좌석을 확인하고 터미널 연결, 휴면·호출, 복구 및 버전 관리를 실행하는 팝업입니다. 일반 팀과 Lead를 표시하며 작업 큐와 보류 항목은 읽기 전용으로 조회합니다.
 

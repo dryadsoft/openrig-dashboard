@@ -2,7 +2,7 @@
 
 [AI English](AI.en.md) · [사람용 설명서](README.md) · [User guide](README.en.md) · [AI 설치 지침](README.md#ai-install)
 
-Herdr 플러그인 `local.openrig` 3.1.0에서 기존 로컬 OpenRig 좌석을 조회하고 관리할 때 사용합니다. 설치와 단축키 설정은 설치 지침을 따르세요. 이전 무인 팀 기능을 사용한 장비는 업데이트 전에 [전환 안내](UPGRADE.md)를 읽고 작업, 세션과 이력을 보존하세요.
+Herdr 플러그인 `local.openrig` 3.1.1에서 기존 로컬 OpenRig 좌석을 조회하고 관리할 때 사용합니다. 설치와 단축키 설정은 설치 지침을 따르세요. 이전 무인 팀 기능을 사용한 장비는 업데이트 전에 [전환 안내](UPGRADE.md)를 읽고 작업, 세션과 이력을 보존하세요.
 
 ## 1. 범위와 신원 확인
 
